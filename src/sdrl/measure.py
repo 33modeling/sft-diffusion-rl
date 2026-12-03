@@ -1,0 +1,283 @@
+"""Generation of the extra solutions, their verification and selection, and the evaluation of students.
+
+Generation seeds: stable_seed(generation seed, source, task, problem id, j) per sample j (AR: per sequence;
+Dream: the first sample of a batch seeds the batch). Evaluation seeds: stable_seed(eval_seed, "eval", set, id, j),
+the same for every checkpoint, so all conditions and seeds are scored on the same items with the same sampler seeds.
+
+Evaluation summary (design v0.2.0, manuscript eb69f37 Sec. 4.3): pass@1 = mean accuracy over all samples of the
+evaluation (16 before RL, 64 after RL); pass@k for k = 1..samples with the unbiased estimator 1 - C(n-c, k)/C(n, k);
+pass@k AUC = mean of pass@k over k = 1..64, in percent (only when >= 64 samples); pass@1 over the first 4 samples is
+kept as a record. Also: mean next-token entropy (temperature 1) along the sampled responses, and the loss on
+held-out reference solutions (mean token cross-entropy of the evaluation set's references under the checkpoint).
+"""
+from __future__ import annotations
+
+import gzip
+import json
+from math import comb
+import os
+from pathlib import Path
+import time
+
+from . import diversity
+from .scoring import score, verified, verified_body
+from .util import mean, stable_seed, write_json
+
+
+# ---------------------------------------------------------------- rows
+def write_rows(path, rows):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    with gzip.open(tmp, "wt", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    tmp.replace(path)
+
+
+def read_rows(path):
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def pass_at_k(n, c, k):
+    if n < k:
+        return None
+    if n - c < k:
+        return 1.
+    return 1. - comb(n - c, k) / comb(n, k)
+
+
+# ---------------------------------------------------------------- generation (one shard of one generator)
+def sample_row(runtime, p, j, o, task, infill=False):
+    text = runtime.decode(o["response_ids"])
+    row = {"pid": p["id"], "j": j, "text": text, "tokens": len(o["response_ids"]), "finished": bool(o["finished"])}
+    if infill:
+        body = runtime.decode(o.get("body_ids", []))
+        ok = int(verified_body(body, p["gold"], task))
+        row.update({"body": body, "correct": ok, "verified": ok, "infill": True})
+    else:
+        row.update({"correct": score(text, p["gold"])["correct"],
+                    "verified": int(verified(text, p["gold"], task, finished=o["finished"]))})
+    return row
+
+
+def _sample(runtime, prompts, seeds, settings, max_new, suffixes=None):
+    if settings["kind"] == "diffusion":
+        return runtime.sample(prompts, seeds, max_new=max_new, steps=settings["steps"],
+                              temperature=settings["temperature"], top_p=settings.get("top_p"),
+                              alg=settings["alg"], alg_temp=settings.get("alg_temp"),
+                              batch_seqs=int(settings.get("batch", 32)), suffixes=suffixes)
+    return runtime.sample(prompts, seeds, max_new=max_new, temperature=settings["temperature"],
+                          top_p=settings.get("top_p", 1.0), batch_seqs=int(settings.get("batch", 32)))
+
+
+def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, settings, out_dir, report=None,
+                   block=None, engine=None):
+    """n samples per problem; rows appended to partial.jsonl after every block (a restarted task skips what is
+    there). generator = the seed name of the source (generator, or pilot setting key). settings: "kind", sampler
+    fields, "prompt" ("standard" | "different": sample j sees the last `window` earlier samples of its problem, so
+    samples are drawn in rounds j = 0..n-1 over all problems), "infill" (Dream: answer-conditioned infilling).
+    engine: optional callable(prompts, seeds) -> outputs replacing runtime sampling (vLLM). Returns (rows, seconds)."""
+    from .prompts import infill_suffix
+    out_dir = Path(out_dir)
+    partial = out_dir / "partial.jsonl"
+    done = {}
+    if partial.exists():
+        for line in partial.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue   # a line cut by a kill
+            done.setdefault(row["pid"], {})[row["j"]] = row
+    infill = bool(settings.get("infill"))
+    sequential = settings.get("prompt", "standard") == "different"
+    window = int(settings.get("window", 3))
+    started = time.monotonic()
+    total = len(problems) * n
+
+    def run(todo):   # todo = [(problem, j)]
+        prompts, seeds, suffixes = [], [], []
+        for p, j in todo:
+            earlier = None
+            if sequential and j > 0:
+                earlier = [done[p["id"]][i]["text"] for i in range(max(0, j - window), j)]
+            prompts.append(runtime.prompt_ids(p, earlier) if earlier else runtime.prompt_ids(p))
+            seeds.append(stable_seed(gen_seed, generator, task, p["id"], j))
+            if infill:
+                suffixes.append(runtime.encode(infill_suffix(task, p["gold"])) + [runtime.end_id])
+        if engine is not None:
+            outs = engine(prompts, seeds)
+        else:
+            outs = _sample(runtime, prompts, seeds, settings, max_new, suffixes if infill else None)
+        rows = [sample_row(runtime, p, j, o, task, infill) for (p, j), o in zip(todo, outs)]
+        with open(partial, "a") as handle:
+            for r in rows:
+                handle.write(json.dumps(r, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        for r in rows:
+            done.setdefault(r["pid"], {})[r["j"]] = r
+        if report:
+            report(stage="sampling", done=sum(len(v) for v in done.values()), total=total)
+
+    if sequential:
+        for j in range(n):
+            todo = [(p, j) for p in problems if j not in done.get(p["id"], {})]
+            size = block or max(1, int(settings.get("batch", 32))) * 4
+            for s in range(0, len(todo), size):
+                run(todo[s:s + size])
+    else:
+        left = [p for p in problems if len(done.get(p["id"], {})) < n]
+        size = block or max(1, int(settings.get("batch", 32)) // max(1, n) or 1) * 4
+        for s in range(0, len(left), size):
+            run([(p, j) for p in left[s:s + size] for j in range(n) if j not in done.get(p["id"], {})])
+    rows = [done[p["id"]][j] for p in problems for j in range(n)]
+    return rows, time.monotonic() - started
+
+
+class VLLMEngine:
+    """AR generation with vLLM on a merged copy of the fine-tuned model (optional engine; HF sampling otherwise)."""
+
+    def __init__(self, merged_dir, *, max_new, temperature, top_p, stop_ids, gpu_memory=0.85):
+        from vllm import LLM   # noqa: lazy, optional
+        self.llm = LLM(model=str(merged_dir), dtype="bfloat16", gpu_memory_utilization=gpu_memory, seed=0)
+        self.max_new, self.temperature, self.top_p, self.stop_ids = max_new, temperature, top_p, list(stop_ids)
+
+    def __call__(self, prompts, seeds):
+        from vllm import SamplingParams
+        from vllm.inputs import TokensPrompt
+        params = [SamplingParams(n=1, temperature=self.temperature, top_p=self.top_p, max_tokens=self.max_new,
+                                 seed=int(s) % (2 ** 31), stop_token_ids=self.stop_ids) for s in seeds]
+        outs = self.llm.generate([TokensPrompt(prompt_token_ids=list(p)) for p in prompts], params)
+        result = []
+        for o in outs:
+            c = o.outputs[0]
+            ids = list(c.token_ids)
+            result.append({"response_ids": ids, "finished": c.finish_reason == "stop"})
+        return result
+
+
+# ---------------------------------------------------------------- selection
+def select(problems, rows_by_gen, *, k, n=3, reference_key="solution"):
+    """Intersection selection (diversity module docstring). rows_by_gen = {generator: [rows]}. Returns
+    (selected {pid: {generator: [texts]}}, per-generator stats, intersection ids)."""
+    by = {g: {} for g in rows_by_gen}
+    for g, rows in rows_by_gen.items():
+        for r in rows:
+            by[g].setdefault(r["pid"], []).append(r)
+    stats, candidates = {}, {g: {} for g in rows_by_gen}
+    for g, rows in rows_by_gen.items():
+        for p in problems:
+            mine = sorted(by[g].get(p["id"], []), key=lambda r: r["j"])
+            texts = [r["text"] for r in mine if r["verified"]]
+            keep = diversity.dedupe(texts, p[reference_key])
+            candidates[g][p["id"]] = [texts[i] for i in keep]
+        n_rows = len(rows)
+        stats[g] = {"samples": n_rows, "sample_accuracy": mean([r["correct"] for r in rows]),
+                    "verified_share": mean([r["verified"] for r in rows]),
+                    "unfinished_share": mean([0 if r["finished"] else 1 for r in rows]),
+                    "problems": len(problems),
+                    "problems_with_verified": sum(bool(candidates[g][p["id"]]) for p in problems),
+                    "problems_with_k": sum(len(candidates[g][p["id"]]) >= k for p in problems),
+                    "distinct_verified_per_problem": mean([len(candidates[g][p["id"]]) for p in problems])}
+    intersection = [p["id"] for p in problems if all(len(candidates[g][p["id"]]) >= k for g in rows_by_gen)]
+    selected = {}
+    for p in problems:
+        if p["id"] not in set(intersection):
+            continue
+        selected[p["id"]] = {}
+        for g in rows_by_gen:
+            chosen, gaps = diversity.greedy_select(candidates[g][p["id"]], [p[reference_key]], k, n)
+            selected[p["id"]][g] = [candidates[g][p["id"]][i] for i in chosen]
+    for g in rows_by_gen:
+        texts = [selected[i][g] for i in intersection]
+        stats[g].update({"selected_ngram_distance": mean([diversity.mean_pairwise(t, n) for t in texts]),
+                         "selected_equation_sets": mean([diversity.distinct_equation_sets(t) for t in texts])})
+    return selected, stats, intersection
+
+
+# ---------------------------------------------------------------- evaluation
+def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, temperature, top_p, max_new,
+             out_dir, batch_seqs=64, embedder=None, n=3, near_duplicate=0.1, meta=None, auc_k=64, heldout=None,
+             rows_name="eval.rows.jsonl.gz", summary_name="eval.json"):
+    prompts, seeds, owners = [], [], []
+    for p in problems:
+        ids = runtime.prompt_ids(p)
+        for j in range(samples):
+            prompts.append(ids)
+            seeds.append(stable_seed(eval_seed, "eval", set_name, p["id"], j))
+            owners.append((p, j))
+    started = time.monotonic()
+    runtime.track_entropy = True
+    try:
+        outs = runtime.sample(prompts, seeds, max_new=max_new, temperature=temperature, top_p=top_p,
+                              batch_seqs=batch_seqs)
+    finally:
+        runtime.track_entropy = False
+    entropy = runtime.last_entropy
+    generated = time.monotonic() - started
+    rows = []
+    for (p, j), o in zip(owners, outs):
+        text = runtime.decode(o["response_ids"])
+        sc = score(text, p["gold"])
+        rows.append({"id": p["id"], "j": j, "text": text, "tokens": len(o["response_ids"]), "finished": int(o["finished"]),
+                     "correct": sc["correct"], "lenient": sc["lenient"], "source": sc["source"]})
+    out_dir = Path(out_dir)
+    write_rows(out_dir / rows_name, rows)
+    summary = summarize(rows, samples=samples, pass1_samples=pass1_samples, embedder=embedder, n=n,
+                        near_duplicate=near_duplicate, auc_k=auc_k)
+    summary["entropy"] = entropy
+    if heldout:
+        summary["heldout_loss"] = heldout_loss(runtime, heldout, batch=max(1, batch_seqs // 16))
+    summary.update({**(meta or {}), "eval_seed": eval_seed, "set": set_name, "temperature": temperature,
+                    "max_new_tokens": max_new, "generation_s": generated, "seconds": time.monotonic() - started})
+    write_json(out_dir / summary_name, summary)
+    return summary
+
+
+def heldout_loss(runtime, problems, *, batch=8):
+    """Mean token cross-entropy of the reference solutions (+ end token) of `problems` given the student prompt."""
+    import torch
+    pairs = [(runtime.prompt_ids(p), runtime.target_ids(p["solution"])) for p in problems if p.get("solution")]
+    if not pairs:
+        return None
+    total, tokens = 0., 0
+    with torch.no_grad():
+        for lp in runtime.token_logprobs(pairs, micro_batch=batch):
+            total -= float(lp.sum())
+            tokens += len(lp)
+    return total / tokens if tokens else None
+
+
+def pass_curve(items, samples):
+    """[mean over problems of pass@k for k = 1..samples] (unbiased estimator)."""
+    return [mean([pass_at_k(len(v), sum(r["correct"] for r in v), k) for v in items]) for k in range(1, samples + 1)]
+
+
+def summarize(rows, *, samples, pass1_samples, embedder=None, n=3, near_duplicate=0.1, auc_k=64, diversity_samples=16):
+    by = {}
+    for r in rows:
+        by.setdefault(r["id"], []).append(r)
+    items = list(by.values())
+    first = [r["correct"] for v in items for r in v if r["j"] < pass1_samples]
+    curve = pass_curve(items, samples)
+    out = {"items": len(items), "responses": len(rows), "samples": samples,
+           "pass@1": mean([r["correct"] for r in rows]), f"pass@1_first{pass1_samples}": mean(first),
+           "pass@k": curve, "pass@k_auc": (100. * sum(curve[:auc_k]) / auc_k) if samples >= auc_k and auc_k else None,
+           "lenient_pass@1": mean([r["lenient"] for v in items for r in v if r["j"] < pass1_samples]),
+           f"pass@{samples}": mean([pass_at_k(len(v), sum(r["correct"] for r in v), samples) for v in items]),
+           "unfinished": mean([1 - r["finished"] for r in rows]), "mean_tokens": mean([r["tokens"] for r in rows])}
+    per = []
+    for v in items:   # diversity on the first `diversity_samples` samples (16: the same in both phases)
+        texts = [r["text"] for r in sorted(v, key=lambda r: r["j"]) if r["correct"] and r["j"] < diversity_samples]
+        vectors = embedder.encode(texts) if embedder is not None and len(texts) >= 2 else None
+        per.append(diversity.problem_diversity(texts, embeddings=vectors, n=n, near_duplicate=near_duplicate))
+    two = [d for d in per if d["correct"] >= 2]
+    out["diversity"] = {"problems_with_2_correct": len(two),
+                        "embedding_distance": mean([d["embedding_distance"] for d in two]),
+                        "equation_sets": mean([d["equation_sets"] for d in two]),
+                        "ngram_distance": mean([d["ngram_distance"] for d in two]),
+                        "ngram_distinct": mean([d["ngram_distinct"] for d in two]),
+                        "embedding_model": getattr(embedder, "name", None)}
+    return out

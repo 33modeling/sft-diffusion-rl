@@ -1,0 +1,101 @@
+# sft-diffusion-rl
+
+Experiment code for "diffusion-widened SFT data before RL" (design v0.2.0, `docs/DESIGN.md`; registered hypotheses
+in `configs/prereg.json`).
+
+**Question.** Cross-entropy SFT on one reference solution per problem concentrates the model on one solution path,
+and GRPO can only reinforce what the model already samples. Does adding verified, mutually different solutions,
+sampled from a fine-tuned masked diffusion LM (Dream-v0-Instruct-7B), raise accuracy after the same GRPO budget more
+than repeating the references and more than solutions from an AR generator of the same base family
+(Qwen2.5-7B-Instruct) made comparably diverse?
+
+**Stage 0, generator pilot** (`src/sdrl/pilot.py`): 200 MATH training problems x 16 samples under 12 Dream settings
+(remasking alg x alg_temp x temperature, float64 draws) and 4 AR settings (T 0.6 / 1.0 / 1.2, and T 1.0 with a
+sequential "use a different method than the earlier solutions" prompt). Accuracy, approach count (Qwen3-14B judge) and
+equation sets per setting; the registered rule picks the Dream setting and the AR' setting (most approaches with
+accuracy >= AR(T=1.0) - 5 points); the gate asks whether Dream has more approaches than AR'. If not, the Dream part is
+repeated once with answer-conditioned infilling. `runs/sdrl/pilot/decision.json` holds the result; generation reads it.
+
+**Conditions** (per student, task and training seed): A references only (same epochs as B); B references + k selected
+Dream solutions per intersection problem; C the same with AR (T 1.0); C' (`Cp` in task ids) the same with AR'; D
+references repeated to B's updates and tokens; E references with the GEM loss (Li et al., ICLR 2025) for B's updates.
+The intersection holds problems where all three sources have >= k verified distinct solutions. Every condition then
+gets the same GRPO. Primary family (Holm): H1 B > D, H2 B > C' (pass@1 after GRPO, 64 samples). Secondary: B > C,
+B > E, B > A. H3: approach count before RL, B > C' and B > A (both must reject). H4: pass@k AUC (k = 1..64) after
+GRPO, B >= A - 1 point. Studies: Qwen2.5-1.5B on MATH levels 1-5 / MATH-500 (primary, 8 seeds); Qwen2.5-1.5B on
+GSM8K, Qwen3-1.7B-Base on MATH, OLMo-2-0425-1B on GSM8K (replications, 5 seeds; OLMo is skipped and recorded if it
+cannot be downloaded). Exploratory: approach count and pass@k every 32 GRPO updates, pre-RL entropy, held-out loss and
+mixed-reward fraction.
+
+## Commands (repository root, on each of the 4 H100 nodes)
+
+    bash scripts/run.sh                    # setup once (shared), then workers on all GPUs of this node; Ctrl-C stops
+    bash scripts/run.sh status [--watch]   # time left (KST), stages, unfinished tasks, grid, nodes, health
+    bash scripts/run.sh report             # writes one text file and prints its path
+
+The same `bash scripts/run.sh` on every node: the nodes share one task queue through `$WORK` (file leases with
+heartbeats; a task of a dead node is resumed by another from its last checkpoint). Starting it again after a fix
+clears the failure records, so STOPPED tasks run again.
+
+## Where things go
+
+- Code: this checkout (on the cluster: the `/user-volume` checkout, updated with `git pull` from the mirror).
+- Everything else: `$WORK = /group-volume/<user>/sft-diffusion-rl` (`runs/` = task outputs, `logs/` =
+  per-GPU worker logs, prefetch log, CPU-test log, reports; `runtime/<user>/<host>/` = HOME, TMP and caches;
+  `model-revisions.json` = model commits pinned at first download). `runs` in the checkout is a link to
+  `$WORK/runs`. Another WORK is refused unless `SDRL_ALLOW_ANY_WORK=1`.
+- Models: `/group-volume/data/hf_home` when it exists and is writable, else `$WORK/hf`; downloaded on demand
+  through hf-mirror.com (huggingface.co as fallback), one node per model, pinned commits in `configs/h100.json`.
+  Datasets are not downloaded on the cluster: `data/processed/processed.json` is committed (pinned sources and
+  sha256 in `src/sdrl/data.py`, `data/processed/manifest.json`).
+- Judge calibration data (arXiv 2606.29985 release) is committed too: `data/calibration/approaches.json`.
+- The report: `$WORK/logs/report-<host>-<time>.txt` (status, pilot decision with every setting, intersection
+  difficulty, judge calibration, H1–H4 with Holm and MDE, secondary tests, auxiliary diversity, exploratory tracking
+  and predictors, per-seed values, generator statistics, reward curves, measured GPU hours, failures);
+  `runs/analysis/analysis.json` holds the same numbers.
+
+## Planned GPU-hours (estimates, not measurements)
+
+Per-stage figures come from `estimates_hours` in `configs/main.json` and `python -m sdrl queue dry-run` (2026-12-03):
+FLOP counts (2 x parameters per token for a forward pass, 6 x for training; Dream generation = one full forward over
+prompt + generation length per denoising step, steps = length) at an assumed 35 % of H100 bf16 peak for the 7B/14B
+models and 25 % for the students, plus an allowance for the token-by-token AR sampling loop (x3 for the sequential
+"different method" prompt); the judge is one Qwen3-14B prefill of about 1,000 tokens per pair, with 40 / 30 / 60 pairs
+per problem assumed (pilot / MATH / GSM8K). Nothing has been measured on an H100 yet; `status` replaces these with
+measured/planned ratios as tasks finish.
+
+| Stage | Tasks | GPU-hours (planned) |
+|---|---:|---:|
+| Generator fine-tuning (Dream, Qwen-7B; GSM8K, MATH) | 4 | 2 |
+| Pilot sampling, Dream (12 settings x 200 x 16, MATH) | 48 | 150 |
+| Pilot sampling, AR (4 settings) | 16 | 1 |
+| Pilot judge (16 settings), decision | 18 | 4 |
+| Generation, Dream (MATH 7,495 + GSM8K 7,473 problems x 16) | 469 | 599 |
+| Generation, AR T=1.0 and AR' (same problems) | 938 | 43 |
+| Selection | 2 | 0.2 |
+| Student SFT (4 studies x 6 conditions x 8/5/5/5 seeds) | 138 | 53 |
+| Evaluation before GRPO (16 samples) | 138 | 22 |
+| GRPO (200 updates x 128 responses) | 138 | 214 |
+| Evaluation after GRPO (64 samples) | 138 | 86 |
+| Judge: SFT evals, primary GRPO evals, calibration | 187 | 46 |
+| Tracking every 32 updates (primary: 48 runs x 6 snapshots) + its judge | 96 | 33 |
+| **Total** | 3,800 | **≈ 1,255** |
+| Only if the gate fails: infilling pilot (12 Dream settings) + judge | 60 | +153 |
+
+This is about twice the design's "about 650" (an estimate made before these counts): Dream generation over the
+full MATH pool (levels 1-5, 7,495 problems; 468 GPU-h) and the Dream pilot (150 GPU-h) dominate, then GRPO on MATH at
+1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 160 GPUs keep that chain the limit (1,255 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them. The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
+pool (`tasks.math.pool_size`) would cut the largest item; it is not set because the design does not state one.
+
+## Layout
+
+    src/sdrl/   grid.py (task queue + executors), lease.py, models.py, status.py (copied/adapted from opdgrid),
+                data.py, scoring.py, prompts.py, diversity.py (selection, equation sets, embeddings),
+                pilot.py (pilot grid, selection rule, gate), judge.py (LLM judge, grouping, approach count),
+                diffusion.py (masked-diffusion loss), dream_compat.py (incl. float64 draws), runtime.py,
+                train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
+                analysis.py, stats.py, cli.py
+    configs/    main.json, h100.json (pins), smoke.json (tiny settings for the tests), prereg.json
+    scripts/run.sh   the three commands
+    data/       processed/ (training and evaluation data), calibration/ (judge calibration set)
+    tests/      CPU tests with tiny random models (about 1 min): python -m pytest -q

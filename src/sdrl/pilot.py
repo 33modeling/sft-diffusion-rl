@@ -1,0 +1,127 @@
+"""Stage 0 generator pilot (design v0.2.0 "0단계"; manuscript eb69f37 Sec. 3.2), fixed before any run.
+
+Problems: `pilot.problems` (200) drawn with a fixed seed from the MATH training pool; `pilot.samples` (16) samples per
+problem and setting, from the generators fine-tuned on the MATH references (gen-sft/<g>/math). The settings chosen
+here are used for both tasks (GSM8K and MATH) of the main study.
+Grid: Dream alg in {origin, entropy, maskgit_plus} x alg_temp in {0, 0.5} x temperature in {0.6, 1.0}, top-p 0.95,
+steps = generation length, float64 token draws (origin ignores alg_temp, so its two alg_temp settings are the same
+sampler with different seeds: a replicate that shows the pilot's noise); AR temperature in {0.6, 1.0, 1.2} with the
+standard prompt and temperature 1.0 with the "different method" prompt (prompts.py), top-p 0.95.
+Per setting: accuracy = share of correct samples (answer rule; for infilling: verified body), approach count
+(judge.py: mean over problems with >= 2 correct solutions of the number of approach groups), distinct equation sets
+(mean over the same problems), unfinished share.
+
+Selection rule: a = accuracy of AR at temperature 1.0 with the standard prompt; floor = a - 5 points. Separately for
+the 12 Dream settings and the 4 AR settings, the setting with the largest approach count among those with accuracy
+>= floor (ties: higher accuracy, then grid order); if no setting reaches the floor, the most accurate one (recorded).
+The AR setting chosen is AR' (condition C'); condition C always uses AR at temperature 1.0, standard prompt.
+Gate: passed when the approach count of the chosen Dream setting is larger than that of AR' (both satisfy the floor,
+or are recorded as not satisfying it). If it fails, the same pilot (same problems, same 12 Dream settings) is run once
+with answer-conditioned infilling and the same rule and gate are applied (floor and AR' unchanged). Main study:
+gate passed -> Dream at its chosen setting; else infilling passed -> Dream with infilling at the infilling choice;
+else Dream at the first chosen setting, the premise recorded as not supported (negative result) and training the
+student as a diffusion model registered as a follow-up. The main study runs in every case.
+"""
+from __future__ import annotations
+
+from .util import draw
+
+
+def fmt_num(x):
+    return f"{float(x):g}"
+
+
+def settings(cfg, *, infill=False):
+    """Ordered list of pilot settings: {"key", "generator", ...sampler fields}."""
+    P = cfg["pilot"]
+    out = []
+    if not infill:
+        A = P["ar"]
+        for t in A["temperature"]:
+            out.append({"key": f"ar-t{fmt_num(t)}", "generator": "ar", "temperature": float(t), "top_p": A["top_p"],
+                        "prompt": "standard"})
+        I = A["instructed"]
+        out.append({"key": f"ar-different-t{fmt_num(I['temperature'])}", "generator": "ar",
+                    "temperature": float(I["temperature"]), "top_p": A["top_p"], "prompt": "different",
+                    "window": int(I["window"])})
+    D = P["diffusion"]
+    for alg in D["alg"]:
+        for at in D["alg_temp"]:
+            for t in D["temperature"]:
+                out.append({"key": f"dream{'-infill' if infill else ''}-{alg}-at{fmt_num(at)}-t{fmt_num(t)}",
+                            "generator": "diffusion", "alg": alg, "alg_temp": float(at), "temperature": float(t),
+                            "top_p": D["top_p"], "infill": bool(infill)})
+    return out
+
+
+def reference_key(cfg):
+    return f"ar-t{fmt_num(cfg['pilot']['reference_temperature'])}"
+
+
+def problems(cfg, pool_ids):
+    P = cfg["pilot"]
+    n = min(int(P["problems"]), len(pool_ids))
+    return draw(pool_ids, n, P["seed"], "pilot", P["task"])
+
+
+def choose(stats, keys, floor):
+    """The rule above over `keys`; returns (key, record of the choice)."""
+    eligible = [k for k in keys if stats[k]["accuracy"] is not None and stats[k]["accuracy"] >= floor - 1e-12]
+    fallback = not eligible
+    if fallback:
+        eligible = [max(keys, key=lambda k: (stats[k]["accuracy"] or 0., -keys.index(k)))]
+
+    def rank(k):
+        a = stats[k]["approaches"]
+        return (a if a is not None else float("-inf"), stats[k]["accuracy"] or 0., -keys.index(k))
+    best = max(eligible, key=rank)
+    return best, {"chosen": best, "eligible": eligible, "no_setting_reached_floor": fallback,
+                  "approaches": stats[best]["approaches"], "accuracy": stats[best]["accuracy"]}
+
+
+def decide(stats, cfg):
+    """First decision (standard sampling): {"reference", "floor", "diffusion", "ar_prime", "gate"}."""
+    ref = reference_key(cfg)
+    floor = stats[ref]["accuracy"] - cfg["pilot"]["floor_points"] / 100.
+    all_settings = settings(cfg)
+    dream_keys = [s["key"] for s in all_settings if s["generator"] == "diffusion"]
+    ar_keys = [s["key"] for s in all_settings if s["generator"] == "ar"]
+    d, drec = choose(stats, dream_keys, floor)
+    a, arec = choose(stats, ar_keys, floor)
+    return {"reference": ref, "reference_accuracy": stats[ref]["accuracy"], "floor": floor,
+            "diffusion": drec, "ar_prime": arec, "gate": gate(stats, d, a)}
+
+
+def gate(stats, dream_key, ar_key):
+    d, a = stats[dream_key]["approaches"], stats[ar_key]["approaches"]
+    passed = d is not None and a is not None and d > a
+    return {"passed": bool(passed), "diffusion": dream_key, "ar_prime": ar_key, "diffusion_approaches": d,
+            "ar_prime_approaches": a, "difference": None if d is None or a is None else d - a}
+
+
+def decide_infill(stats, cfg, first):
+    keys = [s["key"] for s in settings(cfg, infill=True)]
+    k, rec = choose(stats, keys, first["floor"])
+    return {"diffusion": rec, "gate": gate(stats, k, first["ar_prime"]["chosen"])}
+
+
+def final(first, infill=None):
+    """The settings the main study uses, from the first decision and (when run) the infilling decision."""
+    if first["gate"]["passed"]:
+        diffusion, mode, outcome = first["diffusion"]["chosen"], "standard", "gate passed"
+    elif infill is not None and infill["gate"]["passed"]:
+        diffusion, mode, outcome = infill["diffusion"]["chosen"], "infill", "gate failed; passed with infilling"
+    else:
+        diffusion, mode = first["diffusion"]["chosen"], "standard"
+        outcome = ("gate failed twice (standard and infilling): premise not supported; main study run unchanged and "
+                   "reported as a negative result; student-as-diffusion registered as follow-up")
+    return {"diffusion": diffusion, "diffusion_mode": mode, "ar": first["reference"],
+            "ar_prime": first["ar_prime"]["chosen"], "outcome": outcome,
+            "negative": not first["gate"]["passed"] and not (infill is not None and infill["gate"]["passed"])}
+
+
+def setting_by_key(cfg, key):
+    for s in settings(cfg) + settings(cfg, infill=True):
+        if s["key"] == key:
+            return s
+    raise KeyError(key)

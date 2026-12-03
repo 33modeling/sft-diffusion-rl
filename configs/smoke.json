@@ -1,0 +1,22 @@
+{
+ "name": "sdrl-smoke",
+ "note": "tiny settings for the CPU tests (tests/ replace the model names with tiny random models built in memory); not results",
+ "paths": {"runs": "smoke-runs"},
+ "studies": [{"name": "primary", "student": "tiny-student", "task": "gsm8k", "seeds": [1, 2]}],
+ "tasks": {"gsm8k": {"pool_size": 6, "generation_length": 40, "student_length": 12}},
+ "generators": {"diffusion": {"batch": 8}, "ar": {"batch": 8, "engine": "hf"}},
+ "pilot": {"task": "gsm8k", "problems": 4, "samples": 4, "shard_problems": 2,
+           "diffusion": {"alg": ["entropy", "origin"], "alg_temp": [0.0], "temperature": [1.0]},
+           "ar": {"temperature": [0.6, 1.0], "instructed": {"temperature": 1.0, "window": 2}}},
+ "judge": {"problems": 3, "samples": 4, "after_rl_studies": ["primary"], "calibration_limit": 3,
+           "max_solution_tokens": 64, "micro_batch": 4},
+ "generator_sft": {"epochs": 1, "sequences_per_update": 3, "micro_batch": 2, "lora": {"rank": 2, "alpha": 4}},
+ "generation": {"samples_per_problem": 4, "shard_problems": 4},
+ "selection": {"k": 1},
+ "student_sft": {"epochs": 1, "tokens_per_update": 60, "micro_batch": 4, "lora": {"rank": 2, "alpha": 4}},
+ "grpo": {"updates": 3, "problems_per_update": 2, "group": 2, "minibatches": 2, "sample_batch": 8, "logprob_batch": 4, "curve_every": 1},
+ "eval": {"samples_sft": 4, "samples_grpo": 6, "pass1_samples": 2, "auc_k": 6, "limit": 3, "sample_batch": 16},
+ "track": {"every": 1, "problems": 2, "samples": 2},
+ "runtime": {"device": "cpu", "vocab_chunk": 7, "checkpoint_every": 1},
+ "queue": {"min_free_gb": 0}
+}

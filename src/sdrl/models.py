@@ -1,0 +1,328 @@
+"""Model downloads on demand (copied from opdgrid.models). A task downloads the models it needs the first time one
+is missing; scripts/run.sh also prefetches every model in the background, nodes splitting the downloads.
+
+Active only when SDRL_FETCH=1 (scripts/run.sh sets it); tests and local paths load as before.
+State lives under $HF_HUB_CACHE/.sdrl/ on the shared volume:
+  <name>.ok        {"repo", "revision"}: snapshot complete; every node loads exactly this commit
+  <name>.lock/     mkdir lock of the node downloading it (owner = "<host> <pid>", touched every 30 s)
+  <name>.progress  {"repo", "gb", "total_gb", "host", "time"} for status
+A download runs in a child process. When its bytes on disk do not grow for `stall` seconds (stuck mirror, NFS file
+lock that never returns) it is killed and started again, switching between hf-mirror.com and huggingface.co.
+The first completed download of a model writes its commit into $SDRL_PINS (WORK/model-revisions.json), which
+run.sh merges into the config, so every later load on every node uses that commit. Remote code files (*.py, needed
+by Dream with trust_remote_code) are part of the snapshot."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+HOST = socket.gethostname().split(".")[0]
+
+
+CHILDREN = {}
+
+
+class ModelWait(RuntimeError):
+    """Not a task failure: the model is being downloaded (here or on another node); the worker runs other work."""
+
+
+def enabled():
+    return os.environ.get("SDRL_FETCH") == "1"
+
+
+def is_hub_id(repo):
+    """'org/name' on the Hub; a local path (absolute, relative, or existing) is loaded as it is."""
+    return (isinstance(repo, str) and repo.count("/") == 1 and not repo.startswith((".", "/", "~"))
+            and not Path(repo).exists())
+
+
+class ModelMissing(RuntimeError):
+    """The Hub says the repo or revision does not exist: a real failure of the task, not a wait."""
+
+
+def cache():
+    return Path(os.environ.get("HF_HUB_CACHE") or Path(os.environ.get("HF_HOME", "~/.cache/huggingface")) / "hub").expanduser()
+
+
+def state_dir():
+    d = cache() / ".sdrl"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _name(repo):
+    return repo.replace("/", "--")
+
+
+def ready(repo):
+    """Pinned revision of a complete download, or None."""
+    path = state_dir() / f"{_name(repo)}.ok"
+    try:
+        return json.loads(path.read_text())["revision"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _lock_stale(lock, stale):
+    try:
+        owner = (lock / "owner").read_text().split()
+    except OSError:
+        owner = []
+    if len(owner) == 2 and owner[0] == HOST:
+        try:
+            os.kill(int(owner[1]), 0)
+        except (ProcessLookupError, ValueError):
+            return True
+        except PermissionError:
+            pass
+    try:
+        age = time.time() - max((lock / "owner").stat().st_mtime, lock.stat().st_mtime)
+    except OSError:
+        return True
+    return age > stale
+
+
+def _take(lock, stale):
+    for _ in range(2):
+        try:
+            lock.mkdir()
+            (lock / "owner").write_text(f"{HOST} {os.getpid()}\n")
+            return True
+        except FileExistsError:
+            if not _lock_stale(lock, stale):
+                return False
+            subprocess.run(["rm", "-rf", str(lock)], check=False)
+    return False
+
+
+def _size_gb(repo):
+    """Bytes of the repo in the cache, each file once (snapshots link to blobs; finished files can also be real
+    files in the snapshot), including partial *.incomplete downloads."""
+    seen, total = set(), 0
+    for root, _, files in os.walk(cache() / f"models--{_name(repo)}"):
+        for f in files:
+            try:
+                st = os.stat(os.path.join(root, f))
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                total += st.st_size
+    return total / 2 ** 30
+
+
+def _complete(repo, revision):
+    """Every weight file the snapshot names is there and not empty (a download that ran out of disk is not ok)."""
+    snap = cache() / f"models--{_name(repo)}" / "snapshots" / revision
+    index = snap / "model.safetensors.index.json"
+    try:
+        names = set(json.loads(index.read_text())["weight_map"].values()) if index.exists() else {"model.safetensors"}
+        return (snap / "config.json").exists() and all((snap / n).stat().st_size > 0 for n in names)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+CHILD = r"""
+import json, sys
+from huggingface_hub import HfApi, snapshot_download
+repo, revision = sys.argv[1], sys.argv[2] or None
+revision = revision or HfApi().model_info(repo).sha
+snapshot_download(repo, revision=revision, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja", "*.py"])
+print(json.dumps({"revision": revision}))
+"""
+
+
+def _total_gb(repo, revision):
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi().model_info(repo, revision=revision, files_metadata=True)
+        return sum((s.size or 0) for s in info.siblings) / 2 ** 30
+    except Exception:  # noqa: BLE001 - only for the progress line
+        return None
+
+
+def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, tick=15., child_code=None):
+    """Download `repo` under the shared lock. Returns the revision, or raises ModelWait when another node holds the
+    lock (it is downloading) or every try failed."""
+    done = ready(repo)
+    if done:
+        return done
+    d = state_dir()
+    lock = d / f"{_name(repo)}.lock"
+    if not _take(lock, stale):
+        owner = (lock / "owner").read_text().split()[0] if (lock / "owner").exists() else "?"
+        raise ModelWait(f"{repo} is being downloaded on {owner}")
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(30):
+            try:
+                os.utime(lock / "owner")
+            except OSError:
+                pass
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        done = ready(repo)
+        if done:
+            return done
+        endpoints = [os.environ.get("HF_ENDPOINT") or "https://hf-mirror.com", "https://huggingface.co"]
+        endpoints = list(dict.fromkeys(endpoints))
+        total = None
+        for attempt in range(tries):
+            endpoint = endpoints[attempt % len(endpoints)]
+            env = {**os.environ, "HF_ENDPOINT": endpoint, "HF_HUB_DOWNLOAD_TIMEOUT": "60", "HF_HUB_ETAG_TIMEOUT": "60",
+                   "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+                   "HF_XET_HIGH_PERFORMANCE": "1"}
+            if total is None and child_code is None:
+                os.environ["HF_ENDPOINT"] = endpoint
+                total = _total_gb(repo, revision)
+            log(f"download {repo} via {endpoint} (try {attempt + 1}/{tries}"
+                + (f", {total:.1f} GB" if total else "") + ")")
+            child = CHILDREN[repo] = subprocess.Popen([sys.executable, "-c", child_code or CHILD, repo, revision or ""], env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                     start_new_session=True)
+            out = []
+            reader = threading.Thread(target=lambda: out.extend(child.stdout), daemon=True)
+            reader.start()
+            last_gb, last_grow, last_log = _size_gb(repo), time.time(), 0.
+            while child.poll() is None:
+                time.sleep(tick)
+                gb = _size_gb(repo)
+                now = time.time()
+                if gb > last_gb + 0.01:
+                    last_gb, last_grow = gb, now
+                try:
+                    (d / f"{_name(repo)}.progress").write_text(json.dumps(
+                        {"repo": repo, "gb": round(gb, 2), "total_gb": round(total, 2) if total else None,
+                         "host": HOST, "time": now}))
+                except OSError:
+                    pass
+                if now - last_log >= 120:
+                    log(f"download {repo}: {gb:.1f}" + (f"/{total:.1f}" if total else "") + " GB")
+                    last_log = now
+                if now - last_grow > stall:
+                    log(f"download {repo} stuck for {stall // 60:.0f} min at {gb:.1f} GB; restarting")
+                    try:
+                        os.killpg(child.pid, 9)
+                    except OSError:
+                        child.kill()
+                    break
+            child.wait()
+            reader.join(5)
+            got = next((json.loads(x)["revision"] for x in reversed(out) if x.startswith("{")), None)
+            if child.returncode == 0 and got and (child_code is not None or _complete(repo, got)):
+                revision = got
+                (d / f"{_name(repo)}.ok").write_text(json.dumps({"repo": repo, "revision": revision}) + "\n")
+                (d / f"{_name(repo)}.progress").unlink(missing_ok=True)
+                log(f"download {repo} complete ({_size_gb(repo):.1f} GB, revision {revision[:12]})")
+                record_pin(repo, revision)
+                return revision
+            if out:
+                log(f"download {repo} failed: {''.join(out[-3:]).strip()[-400:]}")
+                text = "".join(out)
+                if any(k in text for k in ("RepositoryNotFoundError", "RevisionNotFoundError", "GatedRepoError")):
+                    raise ModelMissing(f"{repo}@{revision or 'main'}: {''.join(out[-1:]).strip()[-300:]}")
+            time.sleep(min(60, 10 * (attempt + 1)) if tick >= 1 else 0)
+        raise ModelWait(f"{repo}: {tries} download tries failed; trying again later")
+    finally:
+        stop.set()
+        child = CHILDREN.pop(repo, None)
+        if child is not None and child.poll() is None:   # stopped (Ctrl-C / TERM): the download stops too
+            try:
+                os.killpg(child.pid, 9)
+            except OSError:
+                pass
+        subprocess.run(["rm", "-rf", str(lock)], check=False)
+        try:
+            (d / f"{_name(repo)}.progress").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def record_pin(repo, revision):
+    """Add repo -> revision to $SDRL_PINS ({"model_revisions": {...}}) unless it is there already (first download)."""
+    path = os.environ.get("SDRL_PINS")
+    if not path:
+        return
+    lock = Path(path + ".lock")
+    for _ in range(100):
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 60:
+                    lock.rmdir()
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.1)
+    try:
+        try:
+            pins = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            pins = {"model_revisions": {}}
+        pins.setdefault("model_revisions", {}).setdefault(repo, revision)
+        tmp = Path(path + f".tmp{os.getpid()}")
+        tmp.write_text(json.dumps(pins, indent=1) + "\n")
+        os.replace(tmp, path)
+    finally:
+        try:
+            lock.rmdir()
+        except OSError:
+            pass
+
+
+def ensure(repo, revision=None, *, log=print):
+    """Revision to load `repo` at; downloads it first when missing (SDRL_FETCH=1 only)."""
+    if not enabled() or not is_hub_id(repo):
+        return revision
+    done = ready(repo)
+    if done:
+        if revision and done != revision:
+            raise RuntimeError(f"{repo}: downloaded revision {done} differs from the pinned {revision}")
+        return done
+    return download(repo, revision, log=log)
+
+
+def downloads():
+    """Progress records of downloads in flight (for status)."""
+    if not enabled() and not os.environ.get("HF_HUB_CACHE"):
+        return []
+    d = cache() / ".sdrl"
+    out = []
+    for p in sorted(d.glob("*.progress")) if d.exists() else []:
+        try:
+            rec = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if not ready(rec.get("repo", "")) and time.time() - rec.get("time", 0) < 900:
+            out.append(rec)
+    return out
+
+
+if __name__ == "__main__":   # prefetch: python -m sdrl.models <repo>... (in the given order; skips what others hold)
+    os.environ["SDRL_FETCH"] = "1"
+    import signal
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))   # run the cleanup (child, lock) on TERM
+    left = list(sys.argv[1:])
+    signal.signal(signal.SIGINT, lambda *a: sys.exit(130))
+    log = lambda m: print(time.strftime("%H:%M:%S"), f"[{HOST}] prefetch:", m, flush=True)  # noqa: E731
+    while left:
+        busy = []
+        for repo in left:
+            try:
+                download(repo, log=log)
+            except ModelWait as e:
+                busy.append(repo)
+                log(str(e))
+            except ModelMissing as e:   # e.g. an optional student that is gone: its tasks record it; others go on
+                log(f"{repo} cannot be downloaded ({e}); not retried by the prefetch")
+        if busy:
+            time.sleep(60)
+        left = [r for r in busy if not ready(r)]
+    log("every model is downloaded")

@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# sft-diffusion-rl on H100 nodes (docs/DESIGN.md, design v0.2.0). Three commands, the same on every node:
+#   bash scripts/run.sh                  setup (once, shared by all nodes: python env, data check, CPU tests), then
+#                                        workers on every GPU of this node until the queue is done, then the report.
+#                                        Run it on each of the 4 nodes; they share the queue through $WORK. Ctrl-C
+#                                        stops this node's workers and releases their tasks (another node or a
+#                                        restart resumes them from their last checkpoint). Starting it clears the
+#                                        failure records, so STOPPED tasks are tried again after a fix.
+#   bash scripts/run.sh status [--watch [s]] [--all-nodes]   time left (KST), stages, unfinished tasks by what
+#                                        happens next, generators, study x seed x condition grid, nodes (V8 layout)
+#   bash scripts/run.sh report           one text file (status, pilot decision, intersection difficulty, judge
+#                                        calibration, H1-H4 with Holm, secondary, exploratory tracking, per-seed values,
+#                                        generators, reward curves, GPU hours, failures); prints its path
+# Storage: code in this checkout (code only), everything else under $WORK = /group-volume/<user>/sft-diffusion-rl
+# (SDRL_WORK overrides; a WORK outside /group-volume needs SDRL_ALLOW_ANY_WORK=1). Models: shared HF cache
+# /group-volume/data/hf_home when it exists and is writable, else $WORK/hf; hf-mirror.com with huggingface.co as
+# fallback. No other network access is needed (the data file is in the repository).
+set -euo pipefail
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+cd "$REPO"
+[ -f "$REPO/.cluster_env.local.sh" ] && . "$REPO/.cluster_env.local.sh"
+ACTION=${1:-all}
+GV=${GROUP_VOLUME:-/group-volume}
+if [ -z "${SDRL_USER:-}" ]; then   # this user's folder on the group volume: login name, else the folder this uid owns
+  SDRL_USER=$(id -un)
+  if [ ! -d "$GV/$SDRL_USER" ]; then
+    own=$(find "$GV" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" 2>/dev/null | head -1)
+    [ -n "$own" ] && SDRL_USER=$(basename "$own")
+  fi
+fi
+WORK=${SDRL_WORK:-$GV/$SDRL_USER/sft-diffusion-rl}
+case "$WORK" in
+  "$GV"/*) ;;
+  *) [ "${SDRL_ALLOW_ANY_WORK:-0}" = 1 ] || { echo "refusing SDRL_WORK=$WORK: outputs must live under $GV (SDRL_ALLOW_ANY_WORK=1 overrides)" >&2; exit 2; } ;;
+esac
+HOST=$(hostname -s)
+RT=$WORK/runtime/$(id -un)/$HOST
+mkdir -p "$WORK/runs" "$WORK/logs" "$WORK/hf" "$RT/home" "$RT/tmp" "$RT/cache"
+export HOME=$RT/home TMPDIR=$RT/tmp XDG_CACHE_HOME=$RT/cache PIP_CACHE_DIR=$RT/cache/pip
+SHARED_HF=${SDRL_SHARED_HF:-$GV/data/hf_home}
+if [ -d "$SHARED_HF" ] && [ -w "$SHARED_HF" ]; then export HF_HOME=$SHARED_HF; else export HF_HOME=$WORK/hf; fi
+export HF_HUB_CACHE=$HF_HOME/hub HF_MODULES_CACHE=$RT/cache/hf_modules HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}
+export SDRL_FETCH=1   # a task downloads a missing model itself (src/sdrl/models.py)
+export HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4} MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
+export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
+export PYTHONPATH=$REPO/src${PYTHONPATH:+:$PYTHONPATH}
+export SDRL_LOG_DIR=$WORK/logs
+PINS=$WORK/model-revisions.json
+export SDRL_PINS=$PINS
+[ -f "$PINS" ] || echo '{"model_revisions": {}}' > "$PINS"   # filled by the first download of each model
+CONFIG=configs/main.json,configs/h100.json,$PINS
+log() { echo "$(date +%H:%M:%S) [$HOST] $*"; }
+
+# runs/ in the checkout must be the link to $WORK/runs (never a real directory: code only here)
+if [ -L runs ]; then
+  [ "$(readlink -f runs)" = "$(readlink -f "$WORK/runs")" ] || ln -sfn "$WORK/runs" runs
+elif [ -e runs ]; then
+  echo "$REPO/runs is a real directory; move it into $WORK/runs and rerun" >&2; exit 2
+else
+  ln -s "$WORK/runs" runs
+fi
+
+python_path() {
+  if [ -n "${SDRL_PYTHON:-}" ]; then echo "$SDRL_PYTHON"; elif [ -f "$WORK/.python" ]; then cat "$WORK/.python";
+  elif [ -f "$GV/$SDRL_USER/opd-grid/.python" ]; then cat "$GV/$SDRL_USER/opd-grid/.python"; fi
+}
+
+setup_python() {
+  local py venv=$WORK/.venv-cu126
+  log "setup: python environment"
+  py=$(python_path)
+  if [ -z "$py" ] || ! "$py" -c "import torch, transformers, numpy, pytest, huggingface_hub" 2>/dev/null; then
+    [ -x "$venv/bin/python" ] || "${BASE_PYTHON:-python3}" -m venv "$venv"
+    "$venv/bin/pip" install -q --timeout 60 --retries 5 --upgrade pip
+    "$venv/bin/pip" install -q --timeout 60 --retries 5 -c constraints/h100-cu126.txt torch --index-url https://download.pytorch.org/whl/cu126 \
+        --extra-index-url https://pypi.org/simple
+    "$venv/bin/pip" install -q --timeout 60 --retries 5 -c constraints/h100-cu126.txt transformers numpy huggingface-hub \
+        safetensors tokenizers pytest
+    py=$venv/bin/python
+  fi
+  "$py" -c "import torch, transformers; print('torch', torch.__version__, 'transformers', transformers.__version__)"
+  "$py" -c "import vllm; print('vllm', vllm.__version__, '(AR generation engine)')" 2>/dev/null \
+    || log "vllm not importable: the AR generator samples with transformers (src/sdrl/runtime.py)"
+  echo "$py" > "$WORK/.python"
+}
+
+check_data() {
+  "$1" - <<'PY'
+import hashlib, json
+m = json.load(open("data/processed/manifest.json"))
+h = hashlib.sha256(open("data/processed/processed.json", "rb").read()).hexdigest()
+assert h == m["processed_sha256"], (h, m["processed_sha256"])
+print("data: processed.json matches the manifest", h[:16])
+PY
+}
+
+# Setup lock: $WORK/.setup.lock/owner = "<host> <pid>", touched every 30 s; a lock whose owner is dead on this host
+# or silent for 5 minutes is removed, so nobody waits on a lock nobody holds (copied from opdgrid).
+lock_stale() {
+  local lock=$1 owner host pid age
+  [ -d "$lock" ] || return 0
+  owner=$(cat "$lock/owner" 2>/dev/null || true)
+  host=${owner%% *}; pid=${owner##* }
+  if [ -n "$owner" ] && [ "$host" = "$HOST" ] && ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+  age=$(( $(date +%s) - $(stat -c %Y "$lock/owner" 2>/dev/null || stat -c %Y "$lock" 2>/dev/null || date +%s) ))
+  [ "$age" -gt 300 ]
+}
+
+setup() {
+  local stamp=$WORK/.setup.done lock=$WORK/.setup.lock beat
+  if [ -f "$stamp" ] && [ "$(cut -d' ' -f4 "$stamp")" = "$(git -c safe.directory='*' -C "$REPO" rev-parse --short HEAD 2>/dev/null)" ]; then
+    log "setup already done ($(cat "$stamp"))"; return
+  fi
+  while ! mkdir "$lock" 2>/dev/null; do
+    if lock_stale "$lock"; then
+      log "removing a setup lock nobody holds ($(cat "$lock/owner" 2>/dev/null || echo 'no owner'))"
+      rm -rf "$lock"; continue
+    fi
+    log "setup is running on $(cut -d' ' -f1 "$lock/owner" 2>/dev/null || echo '?'); waiting"
+    sleep 15
+    if [ -f "$stamp" ] && [ ! -d "$lock" ] && [ "$(cut -d' ' -f4 "$stamp")" = "$(git -c safe.directory='*' -C "$REPO" rev-parse --short HEAD 2>/dev/null)" ]; then
+      log "setup finished elsewhere ($(cat "$stamp"))"; return
+    fi
+  done
+  echo "$HOST $$" > "$lock/owner"
+  ( while [ -d "$lock" ]; do touch "$lock/owner" 2>/dev/null || true; sleep 30; done ) &
+  beat=$!
+  trap 'kill '"$beat"' 2>/dev/null || true; rm -rf "'"$lock"'"' EXIT
+  setup_python
+  local py; py=$(python_path)
+  log "setup: data check"
+  check_data "$py"
+  log "setup: CPU tests (tests/, under 2 minutes); models are downloaded by the prefetch and by the tasks"
+  if ! nice -n 10 "$py" -m pytest -q -p no:cacheprovider -o addopts="" tests > "$WORK/logs/cpu-tests-$HOST.log" 2>&1; then
+    tail -30 "$WORK/logs/cpu-tests-$HOST.log"; echo "CPU tests failed (log above)" >&2; exit 1
+  fi
+  tail -1 "$WORK/logs/cpu-tests-$HOST.log"
+  echo "$(date -Iseconds) $HOST $py $(git -c safe.directory='*' -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)" > "$stamp"
+  kill "$beat" 2>/dev/null || true
+  rm -rf "$lock"
+  trap - EXIT
+}
+
+gpus() {
+  if [ -n "${GPUS:-}" ]; then echo "$GPUS" | tr ',' ' '; return; fi
+  nvidia-smi --query-gpu=index --format=csv,noheader | tr '\n' ' '
+}
+
+queue_cmd() { "$(python_path)" -m sdrl --config "$CONFIG" queue "$@"; }
+
+# Background download on each node, in the order the queue needs them (Dream first); a model another node is
+# downloading is skipped and checked again later, so nodes split the downloads. Log: $WORK/logs/prefetch-<host>.log
+PREFETCH=
+prefetch() {
+  local models
+  models=$("$(python_path)" -c "from sdrl.grid import load_config
+c = load_config('$CONFIG')
+order = [c['generators']['diffusion']['model'], c['generators']['ar']['model'], c['judge']['model']]
+order += [s['student'] for s in c['studies']] + [c['eval']['embedding_model']]
+print(' '.join(dict.fromkeys(order)))")
+  ( exec setsid nice -n 10 ionice -c3 "$(python_path)" -m sdrl.models $models ) \
+    > >(trap '' INT; tee -a "$WORK/logs/prefetch-$HOST.log" | sed -u "s/^/[download] /") 2>&1 &
+  PREFETCH=$!
+}
+
+PIDS=()
+stop_workers() {
+  trap - INT TERM
+  log "stopping workers on this node (their tasks are released; a restart resumes them from the last checkpoint)"
+  for pid in "${PIDS[@]:-}" $PREFETCH; do [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  exit 130
+}
+
+# PAIRS GPU pairs (2-GPU workers, for tasks with gpus 2; default: 1 pair when the queue has such tasks, else 0) and
+# single-GPU workers on the rest. Raw log lines on screen with a [gpu..] prefix and in $WORK/logs/queue-<host>-gpu<ids>.log.
+run_workers() {
+  local py all pairs k=0 ids two
+  py=$(python_path)
+  two=$("$py" -c "from sdrl.grid import Context, load_config, build_queue
+c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) for t in build_queue(c)))")
+  pairs=${PAIRS:-$([ "$two" -gt 0 ] && echo 1 || echo 0)}
+  read -r -a all <<< "$(gpus)"
+  PIDS=()
+  trap stop_workers INT TERM
+  while [ $k -lt ${#all[@]} ]; do
+    if [ "$pairs" -gt 0 ] && [ $((k + 1)) -lt ${#all[@]} ]; then
+      ids="${all[$k]},${all[$((k + 1))]}"; k=$((k + 2)); pairs=$((pairs - 1))
+    else
+      ids="${all[$k]}"; k=$((k + 1))
+    fi
+    local logf=$WORK/logs/queue-$HOST-gpu${ids/,/-}.log
+    # own session: Ctrl-C reaches only this script, which sends each worker one TERM (so the lease is released once)
+    ( CUDA_VISIBLE_DEVICES=$ids exec setsid nice -n 5 "$py" -m sdrl --config "$CONFIG" queue worker --wait 2>&1 ) \
+      > >(trap '' INT; tee -a "$logf" | sed -u "s/^/[gpu$ids] /") &
+    PIDS+=($!)
+    sleep 3
+  done
+  log "${#PIDS[@]} workers started; logs: $WORK/logs/queue-$HOST-*"
+  local rc=0
+  for pid in "${PIDS[@]}"; do wait "$pid" || rc=$?; done
+  trap - INT TERM
+  return $rc
+}
+
+report() {
+  local out=$WORK/logs/report-$HOST-$(date +%Y%m%d-%H%M).txt
+  "$(python_path)" -m sdrl --config "$CONFIG" report --out "$out" >/dev/null
+  echo "$out"
+}
+
+case "$ACTION" in
+  status)
+    [ -n "$(python_path)" ] || { echo "setup has not run yet: bash scripts/run.sh" >&2; exit 1; }
+    queue_cmd status "${@:2}" ;;
+  report)
+    [ -n "$(python_path)" ] || { echo "setup has not run yet: bash scripts/run.sh" >&2; exit 1; }
+    report ;;
+  all)
+    [ $# -le 1 ] || { echo "usage: bash scripts/run.sh [status [--watch [s]] | report]" >&2; exit 2; }
+    rm -f runs/STOP
+    setup
+    queue_cmd retry-failed
+    prefetch
+    log "queue (config $CONFIG)"
+    run_workers || true
+    [ -n "$PREFETCH" ] && kill -TERM "$PREFETCH" 2>/dev/null || true
+    queue_cmd status
+    log "report: $(report)" ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,164 @@
+"""Command line: python -m sdrl <command> (scripts/run.sh calls these; users run only run.sh).
+
+  queue dry-run         every task with its state, GPU count and estimated hours; totals per block
+  queue run             run tasks one at a time in this process (stops at the first error)
+  queue worker          leased tasks shared with every other worker on every node (--wait: until the queue is done)
+  queue status          the V8 status screen (--watch [s] refreshes, --all-nodes lists gone workers)
+  queue retry-failed    clear failure records (run.sh does this when it starts)
+  analyze               runs/analysis/analysis.json
+  report --out FILE     one text file: status, analysis H1-H4 with Holm, diversity tables, per-seed values,
+                        generators, reward curves, GPU hours, failures
+  prompts               print the prompt templates
+  data build            download the pinned sources and write data/processed (development only; the result is committed)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+
+def visible_gpus():
+    value = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if value is not None:
+        return len([x for x in value.split(",") if x.strip()])
+    try:
+        import torch
+        return max(1, torch.cuda.device_count())
+    except Exception:  # noqa: BLE001
+        return 1
+
+
+def status_text(ctx, leases, all_nodes=False):
+    from .grid import format_status, status
+    return format_status(status(ctx, leases, log_dir=os.environ.get("SDRL_LOG_DIR")), all_nodes=all_nodes)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="sdrl")
+    parser.add_argument("--config", default=None, help="config JSON(s) merged over configs/main.json, comma-separated")
+    parser.add_argument("--root", default=".", help="repository root (paths in the config are relative to it)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    queue = sub.add_parser("queue")
+    queue.add_argument("action", choices=["dry-run", "run", "worker", "status", "retry-failed"])
+    queue.add_argument("--wait", action="store_true")
+    queue.add_argument("--gpus", type=int, default=None)
+    queue.add_argument("--max-failures", type=int, default=2)
+    queue.add_argument("--max-tasks", type=int, default=None)
+    queue.add_argument("--all", action="store_true")
+    queue.add_argument("--watch", nargs="?", const=5., type=float, default=None, metavar="SECONDS")
+    queue.add_argument("--all-nodes", action="store_true")
+    sub.add_parser("analyze").add_argument("--out", default=None)
+    rep = sub.add_parser("report")
+    rep.add_argument("--out", required=True)
+    sub.add_parser("prompts")
+    data = sub.add_parser("data")
+    data.add_argument("action", choices=["build"])
+    data.add_argument("--cache", default="data/cache")
+    args = parser.parse_args(argv)
+
+    if args.command == "prompts":
+        from .prompts import all_prompts
+        print(json.dumps(all_prompts(), indent=1, ensure_ascii=False))
+        return
+    if args.command == "data":
+        from .data import build, build_calibration
+        print(json.dumps(build(os.path.join(args.root, "data", "processed"), args.cache)["counts"], indent=1))
+        print("calibration problems:", build_calibration(os.path.join(args.root, "data"), args.cache))
+        return
+    from .grid import Context, load_config
+    from .lease import Leases
+    ctx = Context(load_config(args.config), root=args.root)
+    if args.command == "analyze":
+        from .analysis import report_text, write_analysis
+        path, result = write_analysis(ctx, args.out)
+        print(report_text(result))
+        print(path)
+        return
+    if args.command == "report":
+        from .analysis import report_text, write_analysis
+        from .status import code_version
+        from pathlib import Path
+        leases = Leases(ctx.runs)
+        parts = [f"== sft-diffusion-rl report {time.strftime('%Y-%m-%dT%H:%M:%S%z')} code "
+                 f"{code_version(Path(__file__).resolve().parents[2])}", "", "== status"]
+        try:
+            parts.append(status_text(ctx, leases))
+        except Exception as error:  # noqa: BLE001 - the report is still written
+            parts.append(f"(status failed: {type(error).__name__}: {error})")
+        try:
+            path, result = write_analysis(ctx)
+            parts += [report_text(result), f"(full analysis: {path})"]
+        except Exception as error:  # noqa: BLE001
+            parts.append(f"(analysis failed: {type(error).__name__}: {error})")
+        parts.append("\n== failures (runs/.failures)")
+        failed = leases.failed_list()
+        parts += [f"-- {f['task']} ({f['count']}x, {f.get('worker')}, {f.get('time')})\n{f.get('error', '')[-1500:]}"
+                  for f in failed] or ["(none)"]
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("\n".join(parts) + "\n")
+        print(out)
+        return
+
+    from .grid import dry_run, run_queue
+    from .status import code_version
+    from pathlib import Path
+    gpus = args.gpus or visible_gpus()
+    stop = str(ctx.runs / "STOP")
+    if args.action == "dry-run":
+        result = dry_run(ctx)
+        lines = result["lines"]
+        shown = lines if args.all else [l for l in lines if not l.startswith("done")][:60]
+        print("\n".join(shown))
+        if len(lines) > len(shown):
+            print(f"... {len(lines) - len(shown)} more lines (use --all)")
+        print("\nblock         tasks  GPU-hours")
+        for block, (count, hours) in result["blocks"].items():
+            print(f"{block:13s} {count:5d} {hours:9.1f}")
+        print(f"\n{len(result['tasks'])} tasks, {result['total_gpu_hours']:.1f} GPU-hours, remaining "
+              f"{result['remaining_gpu_hours']:.1f} (planning estimates, configs/main.json estimates_hours)")
+        return
+    if args.action == "run":
+        run_queue(ctx, max_tasks=args.max_tasks, stop_file=stop, gpus=gpus, log=lambda m: print(m, flush=True))
+        return
+    leases = Leases(ctx.runs, max_failures=args.max_failures)
+    leases.code = code_version(Path(__file__).resolve().parents[2])
+    if args.action == "worker":
+        import signal
+
+        def interrupt(signum, frame):   # first signal -> KeyboardInterrupt so the lease is released; a second one
+            signal.signal(signal.SIGINT, signal.SIG_IGN)    # (Ctrl-C plus run.sh's TERM) must not abort the release
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            raise KeyboardInterrupt(f"signal {signum}")
+        signal.signal(signal.SIGTERM, interrupt)
+        signal.signal(signal.SIGINT, interrupt)
+        name = leases.worker
+        say = lambda m: print(f"{time.strftime('%H:%M:%S')} [{name} {gpus}gpu] {m}", flush=True)  # noqa: E731
+        try:
+            run_queue(ctx, max_tasks=args.max_tasks, stop_file=stop, leases=leases, wait=args.wait, gpus=gpus, log=say)
+        except KeyboardInterrupt as stopped:
+            say(f"stopped ({stopped}); task leases released")
+            raise SystemExit(130)
+    elif args.action == "retry-failed":
+        print(f"cleared {leases.clear_failures()} failure record(s)")
+    else:
+        from . import status as screen
+        screen.COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+        if args.watch is None:
+            sys.stdout.write(status_text(ctx, leases, args.all_nodes))
+            return
+        try:
+            while True:
+                text = status_text(ctx, leases, args.all_nodes)
+                sys.stdout.write("\033[H\033[2J\033[3J" + text + f"\n(refresh every {int(args.watch)}s · Ctrl-C to stop)\n")
+                sys.stdout.flush()
+                time.sleep(max(1., args.watch))
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,1265 @@
+"""The study (docs/DESIGN.md, design v0.2.0) as a resumable, GPU-aware task queue shared by every worker on every
+node (queue, leases, waits and worker loop copied from opdgrid.grid).
+
+Tasks are listed from the config, the committed data file and the pilot decision files; a task runs once its inputs
+exist. A task is finished when runs/sdrl/<task id>/COMPLETE.json exists and is skipped afterwards.
+
+Tasks (g = generator: diffusion | ar; src = data source: diffusion | ar | ar-div; t = task: gsm8k | math; key = pilot
+setting; S = student tag; c = condition A B C Cp D E (Cp = C'); s = seed)
+  data/t                         check processed.json against the manifest, build the pool, drop evaluation overlap
+  gen-sft/g/t                    LoRA fine-tune of generator g on the reference solutions of t (same updates for both)
+  pilot/gen/key/shard<k>         generator pilot: 16 samples of 200 MATH problems under one setting (pilot.py)
+  pilot/judge/key                approach groups of the correct pilot samples of one setting (judge.py)
+  pilot/decide                   selection rule and gate (writes runs/sdrl/pilot/decision.json)
+  pilot/gen|judge/dream-infill-* only when the gate failed: the same pilot with answer-conditioned infilling
+  pilot/final                    the settings the main study uses (decision.json "final"); Dream generation waits on it
+  judge/calibration              the judge on the multi-approach MATH set of arXiv 2606.29985 (agreement)
+  gen/src/t/g<gs>/shard<k>       N samples per problem of one shard of the pool from one source (diffusion: the pilot's
+                                 Dream setting; ar: AR at temperature 1.0; ar-div: the pilot's AR' setting)
+  select/t/g<gs>                 verification, intersection over the three sources (each >= k), greedy selection of k
+  sft/S/t/c/s<seed>              student SFT for condition c (last checkpoint after the fixed number of updates)
+  sft/S/t/c/s<seed>/eval         SFT checkpoint (before RL) on the evaluation set: 16 samples, pass@k, diversity
+  sft/S/t/c/s<seed>/eval/judge   approach count on the judge subset (H3)
+  grpo/S/t/c/s<seed>             GRPO from that SFT checkpoint (same problems, updates and responses for every c)
+  grpo/S/t/c/s<seed>/eval        GRPO checkpoint on the evaluation set: 64 samples, pass@k AUC (H4), pass@1 (H1, H2)
+  grpo/S/t/c/s<seed>/eval/judge  approach count after RL (studies in judge.after_rl_studies; recorded)
+  grpo/S/t/c/s<seed>/track       the snapshots every 32 updates on the tracking subset (track.studies; exploratory)
+  grpo/S/t/c/s<seed>/track/judge approach count of those snapshots
+GPUs: every task needs 1 GPU except generator SFT when generator_sft.gpus = 2 (the model is then spread over both).
+A study marked "optional" (OLMo) whose student cannot be downloaded is recorded in runs/sdrl/unavailable/ and its tasks
+leave the queue (nothing else waits for them).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+from pathlib import Path
+import shutil
+import time
+
+from .util import model_size, read_json, sha256_file, shuffled, stable_seed, tag, write_json, write_jsonl
+
+PAIR = "sdrl"
+GENERATORS = ("diffusion", "ar")
+SOURCES = {"diffusion": "diffusion", "ar": "ar", "ar-div": "ar"}   # data source -> generator
+CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div"}
+CONDITION_LABEL = {"Cp": "C′"}
+RETRY = "bash scripts/run.sh"
+
+
+def label(cond):
+    return CONDITION_LABEL.get(cond, cond)
+
+
+def deep_update(base, extra):
+    out = copy.deepcopy(base)
+    for key, value in (extra or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_update(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def load_config(path=None, overrides=None):
+    default = Path(__file__).resolve().parents[2] / "configs" / "main.json"
+    cfg = read_json(default)
+    for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
+        if part and Path(part).resolve() != default.resolve():
+            cfg = deep_update(cfg, read_json(part))
+    return deep_update(cfg, overrides)
+
+
+def task(id, block, kind, deps=(), hours=0., gpus=1, **params):
+    return {"id": id, "block": block, "kind": kind, "pair": PAIR, "deps": list(deps), "hours": hours, "gpus": gpus,
+            "params": params}
+
+
+class Context:
+    def __init__(self, cfg, *, root=None):
+        self.cfg = cfg
+        self.root = Path(root or ".")
+        self.runs = self.root / cfg["paths"]["runs"]
+        self._dataset = None
+        self._runtime = {}
+        self._embedder = None
+        self.progress = None
+        self.log = print
+
+    def report(self, **info):
+        if self.progress is not None:
+            try:
+                write_json(self.progress, {**info, "time": time.time()})
+            except OSError:
+                pass
+
+    @property
+    def dataset(self):
+        if self._dataset is None:
+            from .data import Dataset
+            self._dataset = Dataset.load(self.root / self.cfg["paths"]["data"], cfg=self.cfg)
+        return self._dataset
+
+    def pool(self, task_name):
+        cache = self.__dict__.setdefault("_pools", {})
+        if task_name not in cache:
+            cache[task_name] = self.dataset.pool(task_name)
+        return cache[task_name]
+
+    def dir(self, t):
+        return self.runs / t["pair"] / t["id"]
+
+    def done(self, t):
+        key = (t["pair"], t["id"])
+        cache = self.__dict__.setdefault("_done", set())
+        if key in cache:
+            return True
+        if (self.dir(t) / "COMPLETE.json").exists():
+            cache.add(key)
+            return True
+        return False
+
+    def complete(self, id):
+        cache = self.__dict__.setdefault("_complete", {})
+        if id in cache:
+            return cache[id]
+        path = self.runs / PAIR / id / "COMPLETE.json"
+        if not path.exists():
+            return None
+        cache[id] = read_json(path)
+        return cache[id]
+
+    # optional studies (OLMo): a student that cannot be downloaded is recorded and its study leaves the queue
+    def _unavailable_path(self, model):
+        return self.runs / PAIR / "unavailable" / f"{tag(model)}.json"
+
+    def unavailable(self, model):
+        return self._unavailable_path(model).exists()
+
+    def mark_unavailable(self, model, error, *, after=3):
+        """Record a failed download of an optional student; returns True once it is recorded as unavailable (a missing
+        repository at once, other download failures after `after` rounds of tries)."""
+        from .models import ModelMissing
+        path = self._unavailable_path(model)
+        tries = path.with_suffix(".tries")
+        count = (int(tries.read_text() or 0) if tries.exists() else 0) + 1
+        tries.parent.mkdir(parents=True, exist_ok=True)
+        tries.write_text(str(count))
+        if isinstance(error, ModelMissing) or count >= after:
+            write_json(path, {"model": model, "error": f"{type(error).__name__}: {error}", "rounds": count,
+                              "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+            return True
+        return False
+
+    def revision(self, repo):
+        from .models import ensure
+        self.report(stage=f"model {repo}")
+        return ensure(repo, (self.cfg.get("model_revisions") or {}).get(repo), log=self.log)
+
+    def runtime(self, kind, model, *, task_name, chat, lora_cfg, adapter_seed, gpus=1):
+        key = (kind, model, task_name, chat, json.dumps(lora_cfg, sort_keys=True), adapter_seed, gpus)
+        if key not in self._runtime:
+            from .runtime import load
+            self._runtime.clear()
+            self._gc()
+            rev = self.revision(model)
+            self.report(stage="loading")
+            self._runtime[key] = load(kind, model, self.cfg["runtime"], lora_cfg=lora_cfg, adapter_seed=adapter_seed,
+                                      revision=rev, gpus=gpus, chat=chat, task=task_name)
+        rt = self._runtime[key]
+        rt.on_batch = lambda done, total: self.report(stage="sampling", done=done, total=total)
+        return rt
+
+    def embedder(self):
+        if self._embedder is None:
+            from .diversity import Embedder
+            name = self.cfg["eval"]["embedding_model"]
+            rev = self.revision(name)
+            import torch
+            self._embedder = Embedder(name, revision=rev, local_files_only=self.cfg["runtime"].get("local_files_only", True),
+                                      device="cuda" if torch.cuda.is_available() and self.cfg["runtime"]["device"] != "cpu"
+                                      else "cpu")
+        return self._embedder
+
+    @staticmethod
+    def _gc():
+        import gc
+        import torch
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+
+# ================================================================ plan arithmetic
+def gen_length(cfg, task_name):
+    return int(cfg["tasks"][task_name]["generation_length"])
+
+
+def shards(ctx, task_name):
+    ids, _ = ctx.pool(task_name)
+    size = int(ctx.cfg["generation"]["shard_problems"])
+    return [ids[k:k + size] for k in range(0, len(ids), size)]
+
+
+def pilot_ids(ctx):
+    from . import pilot
+    cache = ctx.__dict__.setdefault("_pilot_ids", {})
+    if "ids" not in cache:
+        cache["ids"] = pilot.problems(ctx.cfg, ctx.pool(ctx.cfg["pilot"]["task"])[0])
+    return cache["ids"]
+
+
+def pilot_shards(ctx):
+    ids = pilot_ids(ctx)
+    size = int(ctx.cfg["pilot"]["shard_problems"])
+    return [ids[k:k + size] for k in range(0, len(ids), size)]
+
+
+def judge_ids(ctx, set_name):
+    """Fixed subset of an evaluation set on which approaches are judged (seeded draw, judge.problems items); the
+    tracking subset is its first track.problems items."""
+    from .util import draw
+    cache = ctx.__dict__.setdefault("_judge_ids", {})
+    if set_name not in cache:
+        ids = [r["id"] for r in ctx.dataset.eval_set(set_name, ctx.cfg["eval"].get("limit"))]
+        n = min(int(ctx.cfg["judge"]["problems"]), len(ids))
+        cache[set_name] = shuffled(draw(ids, n, ctx.cfg["judge"]["seed"], "judge", set_name),
+                                   ctx.cfg["judge"]["seed"], "judge-order", set_name)
+    return cache[set_name]
+
+
+def track_ids(ctx, set_name):
+    return judge_ids(ctx, set_name)[:int(ctx.cfg["track"]["problems"])]
+
+
+def generator_sft_updates(cfg, examples):
+    g = cfg["generator_sft"]
+    return math.ceil(g["epochs"] * examples / g["sequences_per_update"])
+
+
+def size_factor(cfg, model):
+    try:
+        return model_size(model) / cfg["estimates_hours"]["reference_student_size"]
+    except ValueError:
+        return 1.
+
+
+def sft_id(study, cond, seed):
+    return f"sft/{tag(study['student'])}/{study['task']}/{cond}/s{seed}"
+
+
+def grpo_id(study, cond, seed):
+    return f"grpo/{tag(study['student'])}/{study['task']}/{cond}/s{seed}"
+
+
+def all_studies(cfg):
+    return cfg["studies"]
+
+
+def studies(cfg, ctx=None):
+    """Studies in the queue: optional studies whose student was recorded unavailable are left out."""
+    return [st for st in cfg["studies"] if not (ctx is not None and st.get("optional") and ctx.unavailable(st["student"]))]
+
+
+def condition_runs(cfg, ctx=None):
+    """(study, condition, seed, generation seed) of every student run."""
+    gs = cfg["generation"]["generation_seed"]
+    return [(st, cond, seed, gs) for st in studies(cfg, ctx) for cond in cfg["conditions"] for seed in st["seeds"]]
+
+
+def snapshot_steps(cfg):
+    every = int(cfg["track"]["every"])
+    return [u for u in range(every, int(cfg["grpo"]["updates"]), every)]
+
+
+def pilot_state(ctx):
+    """(first decision or None, gate failed?)"""
+    first = ctx.complete("pilot/decide")
+    gate = ((first or {}).get("decision") or {}).get("gate") or {}
+    return first, bool(first is not None and gate.get("passed") is False)
+
+
+def source_setting(ctx, source, task_name):
+    """Sampler settings of a data source (reads the pilot decision; None when it is not made yet)."""
+    from . import pilot
+    cfg = ctx.cfg
+    G = cfg["generators"][SOURCES[source]]
+    if source == "ar":
+        s = {"key": pilot.reference_key(cfg), "temperature": cfg["pilot"]["reference_temperature"],
+             "top_p": cfg["pilot"]["ar"]["top_p"], "prompt": "standard"}
+    else:
+        done = ctx.complete("pilot/final" if source == "diffusion" else "pilot/decide")
+        if done is None:
+            return None
+        key = done["final"]["diffusion"] if source == "diffusion" else done["decision"]["ar_prime"]["chosen"]
+        s = dict(pilot.setting_by_key(cfg, key))
+    out = {"kind": G["kind"], "batch": G["batch"], **{k: v for k, v in s.items() if k not in ("generator",)}}
+    if G["kind"] == "diffusion":
+        out["steps"] = int(round(gen_length(cfg, task_name) * G.get("steps_per_token", 1)))
+    return out
+
+
+def judge_hours(cfg, pairs):
+    e = cfg["estimates_hours"]
+    return e["judge_load_hours"] + e["judge_per_1000_pairs"] * pairs / 1000
+
+
+# ================================================================ queue
+def build_queue(ctx):
+    from . import pilot
+    cfg = ctx.cfg
+    e = cfg["estimates_hours"]
+    G, N = cfg["generators"], cfg["generation"]["samples_per_problem"]
+    k = cfg["selection"]["k"]
+    order = [st["task"] for st in all_studies(cfg)]
+    task_names = sorted(set(order), key=order.index)
+    gen_tasks = sorted(set(task_names) | {cfg["pilot"]["task"]}, key=lambda x: (x != cfg["pilot"]["task"], x))
+    main_gs = cfg["generation"]["generation_seed"]
+    P, J = cfg["pilot"], cfg["judge"]
+    out = []
+    for tn in gen_tasks:
+        out.append(task(f"data/{tn}", "data", "data", hours=e["data_hours"], task=tn, models=[]))
+    for tn in gen_tasks:      # the pilot task first: the pilot waits on its fine-tunes
+        pool_n = len(ctx.pool(tn)[0])
+        for g in GENERATORS:
+            updates = generator_sft_updates(cfg, pool_n)
+            out.append(task(f"gen-sft/{g}/{tn}", "gen-sft", "gen_sft", deps=[f"data/{tn}"],
+                            hours=e["generator_sft_per_1000_sequences"][g][tn] * updates
+                            * cfg["generator_sft"]["sequences_per_update"] / 1000,
+                            gpus=int(cfg["generator_sft"].get("gpus", 1)), generator=g, task=tn,
+                            models=[G[g]["model"]]))
+    # ---- pilot
+    pt = P["task"]
+    first, failed = pilot_state(ctx)
+    groups = [(pilot.settings(cfg), "pilot/decide")]
+    if failed:
+        groups.append((pilot.settings(cfg, infill=True), "pilot/final"))
+    final_deps = ["pilot/decide"]
+    for setting_list, decider in groups:
+        judges = []
+        for s in setting_list:
+            g = s["generator"]
+            parts = pilot_shards(ctx)
+            per = e[f"{G[g]['kind']}_per_1000_samples"][pt] * (e["ar_different_factor"] if s.get("prompt") == "different" else 1)
+            for kk, ids in enumerate(parts):
+                out.append(task(f"pilot/gen/{s['key']}/shard{kk:02d}", "pilot", "pilot_gen", deps=[f"gen-sft/{g}/{pt}"]
+                                + (["pilot/decide"] if s.get("infill") else []),
+                                hours=per * len(ids) * P["samples"] / 1000, generator=g, task=pt, key=s["key"],
+                                shard=kk, problems=len(ids), models=[G[g]["model"]]))
+            jid = f"pilot/judge/{s['key']}"
+            out.append(task(jid, "pilot", "judge", deps=[f"pilot/gen/{s['key']}/shard{kk:02d}" for kk in range(len(parts))],
+                            hours=judge_hours(cfg, len(pilot_ids(ctx)) * e["judge_pairs_per_problem"]["pilot"]),
+                            on="pilot", key=s["key"], task=pt, models=[J["model"]]))
+            judges.append(jid)
+        if decider == "pilot/decide":
+            out.append(task("pilot/decide", "pilot", "pilot_decide", deps=judges, hours=e["select_hours"], task=pt,
+                            models=[]))
+        else:
+            final_deps += judges
+    out.append(task("pilot/final", "pilot", "pilot_final", deps=final_deps, hours=e["select_hours"], task=pt, models=[]))
+    if J.get("calibration"):
+        out.append(task("judge/calibration", "judge", "judge", hours=judge_hours(cfg, e["judge_calibration_pairs"]),
+                        on="calibration", models=[J["model"]]))
+    # ---- generation and selection
+    for tn in task_names:
+        parts = shards(ctx, tn)
+        for src, g in SOURCES.items():
+            deps = [f"gen-sft/{g}/{tn}"] + {"diffusion": ["pilot/final"], "ar": [], "ar-div": ["pilot/decide"]}[src]
+            per = e[f"{G[g]['kind']}_per_1000_samples"][tn]
+            if src == "ar-div":
+                chosen = source_setting(ctx, src, tn)
+                if chosen is None or chosen.get("prompt") == "different":
+                    per *= e["ar_different_factor"]
+            for kk, ids in enumerate(parts):
+                out.append(task(f"gen/{src}/{tn}/g{main_gs}/shard{kk:03d}", "generate", "generate", deps=deps,
+                                hours=per * len(ids) * N / 1000, generator=g, source=src, task=tn, gen_seed=main_gs,
+                                shard=kk, problems=len(ids), models=[G[g]["model"]]))
+        deps = [f"gen/{src}/{tn}/g{main_gs}/shard{kk:03d}" for src in SOURCES for kk in range(len(parts))]
+        out.append(task(f"select/{tn}/g{main_gs}", "select", "select", deps=deps, hours=e["select_hours"], task=tn,
+                        gen_seed=main_gs, models=[cfg["eval"]["embedding_model"]]))
+    # ---- students
+    E, T = cfg["eval"], cfg["track"]
+    for st, cond, seed, gs in condition_runs(cfg, ctx):
+        tn, student = st["task"], st["student"]
+        pool_n = len(ctx.pool(tn)[0])
+        examples = pool_n * (1 if cond == "A" else 1 + 0.8 * k)
+        tokens = examples * cfg["student_sft"]["epochs"] * e["target_tokens_per_example"][tn]
+        sel = [] if cond == "A" else [f"select/{tn}/g{gs}"]
+        sid, rid = sft_id(st, cond, seed), grpo_id(st, cond, seed)
+        f = size_factor(cfg, student)
+        eval_set = cfg["tasks"][tn]["eval_set"]
+        items = len(ctx.dataset.eval_set(eval_set, E.get("limit")))
+        per_resp = e["eval_per_1000_responses"][eval_set] / 1000 * f
+        common = dict(study=st["name"], student=student, task=tn, condition=cond, seed=seed, gen_seed=gs,
+                      optional=bool(st.get("optional")), models=[student])
+        jprob = len(judge_ids(ctx, eval_set))
+        jpairs = e["judge_pairs_per_problem"][tn]
+        out.append(task(sid, "sft", "sft", deps=[f"data/{tn}"] + sel,
+                        hours=e["student_sft_per_million_target_tokens"] * tokens / 1e6 * f
+                        * (e["gem_factor"] if cond == "E" else 1), **common))
+        out.append(task(f"{sid}/eval", "sft-eval", "eval", deps=[sid], hours=per_resp * items * E["samples_sft"],
+                        adapter=sid, phase="sft", **{**common, "models": [student, E["embedding_model"]]}))
+        out.append(task(f"{sid}/eval/judge", "judge", "judge", deps=[f"{sid}/eval"], hours=judge_hours(cfg, jprob * jpairs),
+                        on="eval", of=f"{sid}/eval", phase="sft", **{**common, "models": [J["model"]]}))
+        out.append(task(rid, "grpo", "grpo", deps=[sid], hours=e["grpo_per_update"][tn] * cfg["grpo"]["updates"] * f,
+                        start=sid, **common))
+        out.append(task(f"{rid}/eval", "grpo-eval", "eval", deps=[rid], hours=per_resp * items * E["samples_grpo"],
+                        adapter=rid, phase="grpo", **{**common, "models": [student, E["embedding_model"]]}))
+        if st["name"] in J["after_rl_studies"]:
+            out.append(task(f"{rid}/eval/judge", "judge", "judge", deps=[f"{rid}/eval"],
+                            hours=judge_hours(cfg, jprob * jpairs), on="eval", of=f"{rid}/eval", phase="grpo",
+                            **{**common, "models": [J["model"]]}))
+        if st["name"] in T["studies"]:
+            snaps = len(snapshot_steps(cfg))
+            tprob = len(track_ids(ctx, eval_set))
+            out.append(task(f"{rid}/track", "track", "track", deps=[rid], hours=per_resp * tprob * T["samples"] * snaps,
+                            phase="track", **{**common, "models": [student, E["embedding_model"]]}))
+            out.append(task(f"{rid}/track/judge", "track", "judge", deps=[f"{rid}/track"],
+                            hours=judge_hours(cfg, snaps * tprob * jpairs), on="track", of=f"{rid}/track",
+                            phase="track", **{**common, "models": [J["model"]]}))
+    return out
+
+
+def dry_run(ctx):
+    tasks = build_queue(ctx)
+    lines, blocks, total, left = [], {}, 0., 0.
+    for t in tasks:
+        state = "done" if ctx.done(t) else ("ready" if all(ctx.complete(d) for d in t["deps"]) else "waiting")
+        lines.append(f"{state:7s} {t['block']:11s} {t['kind']:9s} {t['gpus']}gpu {t['hours']:6.2f}h  {t['id']}")
+        gpu_hours = t["hours"] * t["gpus"]
+        total += gpu_hours
+        left += 0 if state == "done" else gpu_hours
+        b = blocks.setdefault(t["block"], [0, 0.])
+        b[0] += 1
+        b[1] += gpu_hours
+    return {"tasks": tasks, "lines": lines, "blocks": blocks, "total_gpu_hours": total, "remaining_gpu_hours": left}
+
+
+from .models import ModelWait  # noqa: E402
+
+
+class LowDisk(RuntimeError):
+    """Not a task failure: the worker waits for space instead of recording a failure."""
+
+
+def family(t):
+    """Tasks that load the same models the same way: one failing (missing model, out of memory) predicts the rest."""
+    p = t["params"]
+    return (t["kind"], p.get("generator"), p.get("student"), p.get("task"), t["gpus"])
+
+
+def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=()):
+    """First ready task that fits `gpus`; tasks that need exactly `gpus` come first, and tasks of a family that
+    failed on this worker (`avoid`) only when nothing else is ready."""
+    from . import models
+    have = {}
+
+    def missing(t):   # a model of this task is not downloaded yet (OPDGRID_FETCH=1): ready work first
+        if not models.enabled():
+            return False
+        names = [n for n in t["params"].get("models", ()) if models.is_hub_id(n)]
+        for n in names:
+            if n not in have:
+                have[n] = models.ready(n) is not None
+        return not all(have[n] for n in names)
+
+    best = {}
+    for t in tasks:
+        if t["gpus"] > gpus or ctx.done(t) or (t["pair"], t["id"]) in skip:
+            continue
+        if leases is not None and (leases.failed(t) or leases.held(t)):
+            continue
+        if all(ctx.complete(d) is not None for d in t["deps"]):
+            rank = (family(t) in avoid, missing(t), t["gpus"] != gpus)
+            if rank == (False, False, False):
+                return t
+            best.setdefault(rank, t)
+    return best[min(best)] if best else None
+
+
+def live_max_gpus(leases, own, now=None, alive=90.):
+    """Largest GPU count among live workers on any node (heartbeat files in runs/.workers), at least our own."""
+    now = now or time.time()
+    best = own
+    for w in leases.workers() if leases is not None else []:
+        if w.get("state") != "stopped" and now - float(w.get("time", 0)) <= alive:
+            best = max(best, int(w.get("gpus") or 1))
+    return best
+
+
+def stopped_closure(waiting, leases, max_gpus=None):
+    """Ids of unfinished tasks that cannot run now: STOPPED after repeated failures, tasks needing more GPUs than any
+    live worker has (`max_gpus`), and every task that depends on one (directly or through others). A waiting worker does not wait for these, so the queue ends and run.sh
+    reports them instead of hanging."""
+    if leases is None:
+        return set()
+    blocked = {x["id"] for x in waiting if leases.failed(x) or (max_gpus is not None and x["gpus"] > max_gpus)}
+    changed = True
+    while changed:
+        changed = False
+        for x in waiting:
+            if x["id"] not in blocked and any(d in blocked for d in x["deps"]):
+                blocked.add(x["id"])
+                changed = True
+    return blocked
+
+
+def idle_reason(ctx, tasks, leases, gpus):
+    """Why a worker has nothing to take, in words (shown by `sdrl queue status`)."""
+    left = [t for t in tasks if not ctx.done(t)]
+    if not left:
+        return "queue complete"
+    held = [t for t in left if leases.held(t)]
+    stopped = [t for t in left if leases.failed(t)]
+    ready = [t for t in left if t not in held and t not in stopped and all(ctx.complete(d) for d in t["deps"])]
+    bigger = [t for t in ready if t["gpus"] > gpus]
+    if bigger and len(bigger) == len(ready):
+        return f"only {len(bigger)} 2-GPU task(s) can start; this worker has {gpus} GPU"
+    parts = [f"{len(left) - len(held) - len(stopped) - len(ready)} wait for an earlier step"]
+    if held:
+        parts.append(f"{len(held)} running elsewhere")
+    if stopped:
+        parts.append(f"{len(stopped)} STOPPED after failures")
+    return "waiting for work: " + ", ".join(parts)
+
+
+def run_queue(ctx, *, max_tasks=None, log=print, stop_file=None, leases=None, wait=False, poll=60., gpus=1,
+              max_streak=3):
+    """Run ready tasks until none is left (with leases: shared with other workers on the same runs/ directory)."""
+    if leases is None:
+        return _run_queue(ctx, max_tasks=max_tasks, log=log, stop_file=stop_file, leases=None, wait=wait, poll=poll,
+                          gpus=gpus, max_streak=max_streak)
+    leases.beat_worker("starting", gpus=gpus)
+    try:
+        return _run_queue(ctx, max_tasks=max_tasks, log=log, stop_file=stop_file, leases=leases, wait=wait, poll=poll,
+                          gpus=gpus, max_streak=max_streak)
+    finally:  # also on Ctrl-C / SIGTERM, so status does not show a stopped worker as live
+        leases.beat_worker("stopped", gpus=gpus)
+
+
+def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_streak):
+    finished, streak, skip, avoid, failed_families = 0, 0, set(), set(), set()
+    ctx.log = log
+    while max_tasks is None or finished < max_tasks:
+        if stop_file and Path(stop_file).exists():
+            log(f"stop file {stop_file} found; stopping")
+            break
+        tasks = build_queue(ctx)
+        t = next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=avoid)
+        if leases is not None and t is None:
+            leases.beat_worker("idle", gpus=gpus, reason=idle_reason(ctx, tasks, leases, gpus))
+        lease = None
+        if t is not None and leases is not None:
+            try:
+                lease = leases.acquire(t)
+            except OSError as error:
+                log(f"lease error on {t['id']}: {error}")
+            if lease is None:
+                skip.add((t["pair"], t["id"]))
+                continue
+            if ctx.done(t):
+                lease.release()
+                continue
+        if t is None:
+            waiting = [x for x in tasks if not ctx.done(x)]
+            running = leases.live() if leases is not None else []
+            blocked = stopped_closure(waiting, leases, live_max_gpus(leases, gpus) if leases is not None else None)
+            runnable = [x for x in waiting if x["id"] not in blocked]
+            if wait and (running or skip or any(x["gpus"] <= gpus for x in runnable)):
+                log(f"waiting: {len(running)} task(s) running elsewhere, {len(waiting)} unfinished")
+                skip.clear()
+                time.sleep(poll)
+                continue
+            failed = [x["id"] for x in waiting if leases is not None and leases.failed(x)]
+            log(f"queue idle: {len(waiting)} unfinished task(s)"
+                + (f"; {len(failed)} STOPPED after repeated failures ({len(blocked) - len(failed)} wait on them): "
+                   f"{', '.join(failed[:10])} — fix the cause and start bash scripts/run.sh again (it clears failure records)"
+                   if failed else ""))
+            break
+        began = time.monotonic()
+        _reset_peak()
+        log(f"start {t['id']} ({t['kind']}, {t['gpus']} GPU, est {t['hours']:.2f}h)")
+        if leases is not None:
+            leases.beat_worker("running", gpus=gpus, task=t["id"])
+        ctx.lease = lease
+        try:
+            execute(ctx, t)
+        except LowDisk as error:
+            log(f"WAIT  {error}; retrying in {poll:.0f} s (not counted as a failure)")
+            time.sleep(poll)
+            continue
+        except ModelWait as error:
+            # another node is downloading this model, or the download failed for now: run other work meanwhile
+            log(f"WAIT  {t['id']}: {error} (not counted as a failure; other tasks first)")
+            skip.add((t["pair"], t["id"]))
+            avoid.add(family(t))
+            continue
+        except Exception as error:  # noqa: BLE001 - recorded, then the worker moves on
+            if leases is None:
+                raise
+            count = leases.record_failure(t, error)
+            log(f"FAIL  {t['id']} ({count}/{leases.max_failures}): {type(error).__name__}: {error}")
+            ctx._runtime.clear()
+            ctx._gc()
+            avoid.add(family(t))          # other kinds of tasks first; this family is retried only when idle
+            streak += 1
+            failed_families.add(family(t))
+            if streak >= max_streak and len(failed_families) >= max_streak:
+                # consecutive failures in different families: this GPU / process is broken, not one cell
+                log(f"stopping this worker: {streak} failures in a row in {len(failed_families)} different kinds "
+                    "of task (broken GPU or environment? details: runs/.failures/)")
+                break
+            continue
+        finally:
+            if lease is not None:
+                lease.release()
+        streak = 0
+        failed_families.clear()
+        avoid.discard(family(t))
+        skip.clear()
+        hours = (time.monotonic() - began) / 3600
+        log(f"done  {t['id']} in {hours:.3f}h")
+        logs = ctx.runs / "queue-logs"
+        logs.mkdir(exist_ok=True)
+        name = (leases.worker if leases is not None else "local").replace("/", "_").replace(":", "_")
+        with open(logs / f"{name}.jsonl", "a") as handle:   # one file per worker: appends from several NFS
+                                                             # clients to one file can overwrite each other
+            handle.write(json.dumps({"task": t["id"], "hours": hours, "gpus": t["gpus"], "est_hours": t["hours"],
+                                     "block": t["block"],
+                                     "worker": leases.worker if leases is not None else None,
+                                     "peak_gpu_gb": _peak_gpu_gb(),
+                                     "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
+        finished += 1
+    return finished
+
+
+def _reset_peak():
+    try:
+        import torch
+        if torch.cuda.is_available():
+            for i in range(torch.cuda.device_count()):
+                torch.cuda.reset_peak_memory_stats(i)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _peak_gpu_gb():
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return [round(torch.cuda.max_memory_allocated(i) / 2 ** 30, 2) for i in range(torch.cuda.device_count())]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def status(ctx, leases=None, *, now=None, log_dir=None):
+    """The status task model (status.task_model): one record per task, workers, speeds, time left."""
+    from .status import task_model
+    model = task_model(ctx, leases, now=now, log_dir=log_dir)
+    model["ctx"] = ctx
+    return model
+
+
+def format_status(model, **kwargs):
+    from .status import render
+    return render(model, ctx=model.get("ctx"), **kwargs)
+
+
+
+
+# ================================================================ executors
+class NotReady(ModelWait):
+    """An input appeared after the queue was listed (e.g. the pilot decision); not a failure: retried later."""
+
+
+def execute(ctx, t):
+    from .models import ModelMissing
+    out = ctx.dir(t)
+    out.mkdir(parents=True, exist_ok=True)
+    need = ctx.cfg.get("queue", {}).get("min_free_gb", 30)
+    free = shutil.disk_usage(out).free / 2 ** 30
+    if free < need:
+        raise LowDisk(f"only {free:.1f} GB free under {out}; need {need} GB")
+    write_json(out / "task.json", t)
+    ctx.progress = out / "progress.json"
+    ctx.report(stage="loading")
+    run = {"data": run_data, "gen_sft": run_gen_sft, "pilot_gen": run_pilot_gen, "judge": run_judge,
+           "pilot_decide": run_pilot_decide, "pilot_final": run_pilot_final, "generate": run_generate,
+           "select": run_select, "sft": run_sft, "grpo": run_grpo, "eval": run_eval, "track": run_track}[t["kind"]]
+    try:
+        result = run(ctx, t, out)
+    except (ModelMissing, ModelWait) as error:
+        p = t["params"]
+        if p.get("optional") and (isinstance(error, ModelMissing) or "download tries failed" in str(error)):
+            if ctx.mark_unavailable(p["student"], error):
+                raise NotReady(f"{p['student']} could not be downloaded; study {p['study']} recorded as unavailable "
+                               f"and left out of the queue ({error})") from error
+        raise
+    lease = getattr(ctx, "lease", None)
+    if lease is not None and lease.lost:
+        raise RuntimeError(f"{t['id']}: lease taken over by another worker during the run; results not written")
+    write_json(out / "COMPLETE.json", {**result, "task": t["id"], "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    return result
+
+
+def run_data(ctx, t, out):
+    cfg = ctx.cfg
+    manifest = read_json(ctx.root / cfg["paths"]["manifest"])
+    digest = sha256_file(ctx.root / cfg["paths"]["data"])
+    if digest != manifest["processed_sha256"]:
+        raise ValueError(f"processed.json sha256 {digest} differs from the manifest {manifest['processed_sha256']}")
+    ids, info = ctx.pool(t["params"]["task"])
+    eval_set = cfg["tasks"][t["params"]["task"]]["eval_set"]
+    write_json(out / "pool.json", {"ids": ids, **info})
+    return {**info, "processed_sha256": digest, "eval_set": eval_set,
+            "eval_items": len(ctx.dataset.eval_set(eval_set, cfg["eval"].get("limit"))),
+            "overlap_rule": "normalized question text (lowercase, punctuation to spaces) equal to any evaluation question"}
+
+
+def generator_runtime(ctx, g, tn):
+    G = ctx.cfg["generators"][g]
+    S = ctx.cfg["generator_sft"]
+    return ctx.runtime(G["kind"], G["model"], task_name=tn, chat=True, lora_cfg=S["lora"],
+                       adapter_seed=stable_seed("generator", g, tn, "adapter"), gpus=int(S.get("gpus", 1)))
+
+
+def run_gen_sft(ctx, t, out):
+    from .train import SFTRun
+    p, cfg = t["params"], ctx.cfg
+    S = cfg["generator_sft"]
+    rt = generator_runtime(ctx, p["generator"], p["task"])
+    length = gen_length(cfg, p["task"])
+    ids, _ = ctx.pool(p["task"])
+    # The same examples for both generators: a problem is used when its reference (+ end token) fits the generation
+    # length under the tokenizers of BOTH generators (Dream decodes exactly that many positions).
+    from transformers import AutoTokenizer
+    fits = {}
+    for g, G in cfg["generators"].items():
+        tok = rt.tokenizer if g == p["generator"] else AutoTokenizer.from_pretrained(
+            G["model"], revision=ctx.revision(G["model"]), local_files_only=cfg["runtime"].get("local_files_only", True),
+            trust_remote_code=G["kind"] == "diffusion")
+        fits[g] = {pid: len(tok.encode(ctx.dataset.problem(pid)["solution"], add_special_tokens=False)) + 1 <= length
+                   for pid in ids}
+    rows, dropped = [], 0
+    for pid in ids:
+        if not all(f[pid] for f in fits.values()):
+            dropped += 1
+            continue
+        problem = ctx.dataset.problem(pid)
+        rows.append({"pid": pid, "source": "reference", "prompt_ids": rt.prompt_ids(problem),
+                     "target_ids": rt.target_ids(problem["solution"])})
+    write_jsonl(out / "sft-data.jsonl", rows)
+    per = S["sequences_per_update"]
+    updates = generator_sft_updates(cfg, len(rows))
+    stream = []
+    epoch = 0
+    while len(stream) < updates * per:
+        stream += shuffled(range(len(rows)), 0, "generator-sft", p["task"], epoch)
+        epoch += 1
+    steps = [stream[k * per:(k + 1) * per] for k in range(updates)]
+    plan = {"kind": "sft", "objective": "mdm" if cfg["generators"][p["generator"]]["kind"] == "diffusion" else "ce",
+            "model": cfg["generators"][p["generator"]]["model"], "seed": stable_seed("generator-sft", p["task"]),
+            "adapter_seed": stable_seed("generator", p["generator"], p["task"], "adapter"), "lr": S["lr"],
+            "clip": S["clip"], "micro_batch": S["micro_batch"], "gen_length": length, "lora": S["lora"],
+            "checkpoint_every": cfg["runtime"].get("checkpoint_every", 32),
+            "data": {"file": str(out / "sft-data.jsonl"), "sha256": sha256_file(out / "sft-data.jsonl")},
+            "steps": steps}
+    result = SFTRun(rt, plan, out / "run", report=ctx.report).run()
+    return {**result, "examples": len(rows), "dropped_longer_than_generation_length": dropped,
+            "generator": p["generator"], "model": plan["model"], "lr": S["lr"], "lr_rule": "fixed value, same for both generators"}
+
+
+def load_generator(ctx, g, tn):
+    from .train import load_adapter
+    rt = generator_runtime(ctx, g, tn)
+    done = ctx.complete(f"gen-sft/{g}/{tn}")
+    load_adapter(done["adapter"], rt, sha256=done["adapter_sha256"])
+    return rt
+
+
+def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed_name, n, gen_seed):
+    """Samples of one shard from a fine-tuned generator under `settings` (pilot setting or main source). AR uses vLLM
+    on a merged copy when importable (generators.ar.engine auto), else transformers. Returns (rows, engine, s)."""
+    from .measure import VLLMEngine, generate_shard
+    cfg = ctx.cfg
+    G = cfg["generators"][generator]
+    rt = load_generator(ctx, generator, task_name)
+    length = gen_length(cfg, task_name)
+    settings = {"kind": G["kind"], "batch": G["batch"], **settings}
+    if G["kind"] == "diffusion":
+        settings["steps"] = int(round(length * G.get("steps_per_token", 1)))
+    engine, call = "hf", None
+    if G["kind"] == "ar" and G.get("engine", "auto") in ("auto", "vllm"):
+        try:
+            import vllm  # noqa: F401
+            engine = "vllm"
+        except ImportError:
+            if G.get("engine") == "vllm":
+                raise
+    if engine == "vllm":
+        from .runtime import merged_copy
+        merged = merged_copy(rt, out / "merged")
+        rt.model.to("cpu")            # the tokenizer stays in use; the GPU goes to vLLM
+        ctx._runtime.clear()
+        ctx._gc()
+        call = VLLMEngine(merged, max_new=length, temperature=settings["temperature"],
+                          top_p=settings.get("top_p", 1.0), stop_ids=rt.stop_ids)
+    rows, seconds = generate_shard(rt, problems, generator=seed_name, task=task_name, gen_seed=gen_seed, n=n,
+                                   max_new=length, settings=settings, out_dir=out, report=ctx.report, engine=call)
+    if engine == "vllm":
+        del call                      # release vLLM's GPU memory before the next task loads a model
+        ctx._gc()
+        shutil.rmtree(out / "merged", ignore_errors=True)
+    return rows, engine, seconds, settings
+
+
+def shard_result(rows, engine, seconds, settings, length, out, **extra):
+    from .measure import write_rows
+    write_rows(out / "samples.jsonl.gz", rows)
+    (out / "partial.jsonl").unlink(missing_ok=True)
+    return {**extra, "engine": engine, "samples": len(rows), "correct": sum(r["correct"] for r in rows),
+            "verified": sum(r["verified"] for r in rows), "unfinished": sum(not r["finished"] for r in rows),
+            "generation_seconds": seconds, "settings": {k: v for k, v in settings.items() if k != "batch"},
+            "length": length, "rows_sha256": sha256_file(out / "samples.jsonl.gz")}
+
+
+def run_pilot_gen(ctx, t, out):
+    from . import pilot
+    p, cfg = t["params"], ctx.cfg
+    s = dict(pilot.setting_by_key(cfg, p["key"]))
+    g = s.pop("generator")
+    s.pop("key")
+    problems = [ctx.dataset.problem(i) for i in pilot_shards(ctx)[p["shard"]]]
+    rows, engine, seconds, settings = sample_source(ctx, t, out, generator=g, task_name=p["task"], problems=problems,
+                                                    settings=s, seed_name=f"pilot:{p['key']}",
+                                                    n=cfg["pilot"]["samples"], gen_seed=cfg["pilot"]["seed"])
+    return shard_result(rows, engine, seconds, settings, gen_length(cfg, p["task"]), out, key=p["key"], generator=g,
+                        problems=len(problems))
+
+
+def run_generate(ctx, t, out):
+    p, cfg = t["params"], ctx.cfg
+    s = source_setting(ctx, p["source"], p["task"])
+    if s is None:
+        raise NotReady(f"{t['id']}: the pilot decision for {p['source']} is not written yet")
+    s = {k: v for k, v in s.items() if k not in ("kind", "batch", "steps")}
+    key = s.pop("key")
+    problems = [ctx.dataset.problem(i) for i in shards(ctx, p["task"])[p["shard"]]]
+    seed_name = p["source"] if p["source"] != "diffusion" else "diffusion"
+    rows, engine, seconds, settings = sample_source(ctx, t, out, generator=p["generator"], task_name=p["task"],
+                                                    problems=problems, settings=s, seed_name=seed_name,
+                                                    n=cfg["generation"]["samples_per_problem"], gen_seed=p["gen_seed"])
+    return shard_result(rows, engine, seconds, settings, gen_length(cfg, p["task"]), out, generator=p["generator"],
+                        source=p["source"], setting=key, problems=len(problems))
+
+
+# ---------------------------------------------------------------- judge
+def judge_runtime(ctx):
+    J = ctx.cfg["judge"]
+    return ctx.runtime("ar", J["model"], task_name=None, chat=True, lora_cfg=None, adapter_seed=0)
+
+
+def make_judge(ctx):
+    """The LLM judge, or a test stand-in set on the context (ctx.judge_factory)."""
+    factory = getattr(ctx, "judge_factory", None)
+    if factory is not None:
+        return factory()
+    from .judge import LLMJudge
+    J = ctx.cfg["judge"]
+    return LLMJudge(judge_runtime(ctx), max_solution_tokens=J["max_solution_tokens"], micro_batch=J["micro_batch"])
+
+
+def judge_inputs(ctx, rows, ids, question, *, samples, key="id", text="text"):
+    """[{"id", "problem", "texts"}]: the correct solutions in the first `samples` samples of each problem in ids."""
+    by = {}
+    for r in rows:
+        if r["j"] < samples and r["correct"]:
+            by.setdefault(r[key], []).append(r)
+    return [{"id": i, "problem": question(i), "texts": [r[text] for r in sorted(by.get(i, []), key=lambda r: r["j"])]}
+            for i in ids]
+
+
+def run_judge(ctx, t, out):
+    from .judge import Cache, approach_count, cluster_problems
+    from .measure import read_rows
+    p, cfg = t["params"], ctx.cfg
+    J = cfg["judge"]
+    judge = make_judge(ctx)
+    cache = Cache(out / "judgments.jsonl")
+    model = getattr(judge, "name", J["model"])
+    if p["on"] == "calibration":
+        return run_calibration(ctx, judge, cache, model, out)
+    if p["on"] == "pilot":
+        rows = []
+        for kk in range(len(pilot_shards(ctx))):
+            rows += read_rows(ctx.runs / PAIR / f"pilot/gen/{p['key']}/shard{kk:02d}" / "samples.jsonl.gz")
+        sets = {"pilot": (rows, pilot_ids(ctx), lambda i: ctx.dataset.problem(i)["question"], "pid")}
+    else:
+        set_name = cfg["tasks"][p["task"]]["eval_set"]
+        items = {r["id"]: r for r in ctx.dataset.eval_set(set_name, cfg["eval"].get("limit"))}
+        question = lambda i: items[i]["question"]   # noqa: E731
+        base = ctx.runs / PAIR / p["of"]
+        if p["on"] == "eval":
+            sets = {"final": (read_rows(base / "eval.rows.jsonl.gz"), judge_ids(ctx, set_name), question, "id")}
+        else:
+            done = ctx.complete(p["of"])
+            sets = {f"u{s['step']}": (read_rows(base / s["rows"]), track_ids(ctx, set_name), question, "id")
+                    for s in done["snapshots"]}
+    result, clusters = {}, {}
+    for name, (rows, ids, question, key) in sets.items():
+        inputs = judge_inputs(ctx, rows, ids, question, samples=J["samples"], key=key)
+        c = cluster_problems(inputs, judge, model=model, cache=cache, report=ctx.report)
+        clusters[name] = c
+        result[name] = {**approach_count(c, J["min_correct"]),
+                        "pairs": sum(v["pairs"] for v in c.values())}
+    write_json(out / "clusters.json", clusters)
+    head = result.get("final") or result.get("pilot") or {}
+    return {"on": p["on"], "judge": model, "prompt_version": __import__("sdrl.judge", fromlist=["x"]).PROMPT_VERSION,
+            "approaches": head.get("approaches"), "problems": head.get("problems"), "sets": result,
+            "judged_pairs": len(cache.data), "clusters_sha256": sha256_file(out / "clusters.json"),
+            **{k: p[k] for k in ("key", "study", "condition", "seed", "phase") if k in p}}
+
+
+def run_calibration(ctx, judge, cache, model, out):
+    """Agreement of the judge with the approach counts of arXiv 2606.29985 (their GPT-5.2 judge, human-calibrated):
+    the judge groups the 3-4 listed approaches (plans) of each problem with the same prompt and grouping rule, and its
+    group count is compared with the recorded number of distinct approaches."""
+    from .data import approach_text
+    from .judge import cluster_problems
+    path = ctx.root / ctx.cfg["judge"]["calibration_file"]
+    if not path.exists():
+        return {"on": "calibration", "available": False, "reason": f"{path} not found (download failed when built)"}
+    data = read_json(path)
+    items = data["items"][:ctx.cfg["judge"].get("calibration_limit") or None]
+    inputs = [{"id": x["id"], "problem": x["problem"], "texts": [approach_text(a) for a in x["approaches"]]} for x in items]
+    c = cluster_problems(inputs, judge, model=model, cache=cache, report=ctx.report)
+    pairs = [(c[x["id"]]["count"], x["distinct"], len(x["approaches"])) for x in items]
+    n = len(pairs)
+    exact = sum(a == b for a, b, _ in pairs) / n if n else None
+    within = sum(abs(a - b) <= 1 for a, b, _ in pairs) / n if n else None
+    # agreement on "all listed approaches are distinct" (binary), with Cohen's kappa
+    ya = [a == m for a, _, m in pairs]
+    yb = [b == m for _, b, m in pairs]
+    po = sum(x == y for x, y in zip(ya, yb)) / n if n else None
+    pa, pb = (sum(ya) / n, sum(yb) / n) if n else (None, None)
+    pe = pa * pb + (1 - pa) * (1 - pb) if n else None
+    kappa = (po - pe) / (1 - pe) if n and pe < 1 else None
+    write_json(out / "clusters.json", {"calibration": c})
+    return {"on": "calibration", "available": True, "source": data["source"], "problems": n,
+            "exact_count_agreement": exact, "within_one": within,
+            "mean_judge_count": sum(a for a, _, _ in pairs) / n if n else None,
+            "mean_label_count": sum(b for _, b, _ in pairs) / n if n else None,
+            "all_distinct_agreement": po, "all_distinct_kappa": kappa, "judged_pairs": len(cache.data)}
+
+
+# ---------------------------------------------------------------- pilot decision
+def pilot_stats(ctx, keys):
+    """{key: accuracy, approaches, problems, equation_sets, unfinished, samples} from the pilot shards and judges."""
+    from .diversity import distinct_equation_sets
+    from .measure import read_rows
+    from .util import mean
+    stats = {}
+    J = ctx.cfg["judge"]
+    for key in keys:
+        rows = []
+        for kk in range(len(pilot_shards(ctx))):
+            rows += read_rows(ctx.runs / PAIR / f"pilot/gen/{key}/shard{kk:02d}" / "samples.jsonl.gz")
+        judged = ctx.complete(f"pilot/judge/{key}")
+        by = {}
+        for r in rows:
+            if r["correct"] and r["j"] < J["samples"]:
+                by.setdefault(r["pid"], []).append(r["text"])
+        eq = [distinct_equation_sets(v) for v in by.values() if len(v) >= J["min_correct"]]
+        stats[key] = {"accuracy": mean([r["correct"] for r in rows]), "verified": mean([r["verified"] for r in rows]),
+                      "unfinished": mean([0 if r["finished"] else 1 for r in rows]), "samples": len(rows),
+                      "approaches": judged["approaches"], "problems_with_2_correct": judged["problems"],
+                      "equation_sets": mean(eq)}
+    return stats
+
+
+def write_decision(ctx, record):
+    path = ctx.runs / PAIR / "pilot" / "decision.json"
+    write_json(path, record)
+    return path
+
+
+def run_pilot_decide(ctx, t, out):
+    from . import pilot
+    keys = [s["key"] for s in pilot.settings(ctx.cfg)]
+    stats = pilot_stats(ctx, keys)
+    decision = pilot.decide(stats, ctx.cfg)
+    record = {"stage": "first", "problems": len(pilot_ids(ctx)), "samples": ctx.cfg["pilot"]["samples"],
+              "stats": stats, "decision": decision}
+    path = write_decision(ctx, record)
+    return {**record, "decision_file": str(path)}
+
+
+def run_pilot_final(ctx, t, out):
+    from . import pilot
+    first = ctx.complete("pilot/decide")
+    infill_stats, infill = None, None
+    if not first["decision"]["gate"]["passed"]:
+        keys = [s["key"] for s in pilot.settings(ctx.cfg, infill=True)]
+        missing = [k for k in keys if ctx.complete(f"pilot/judge/{k}") is None]
+        if missing:
+            raise NotReady(f"the gate failed: waiting for the infilling pilot ({len(missing)} settings left)")
+        infill_stats = pilot_stats(ctx, keys)
+        infill = pilot.decide_infill({**first["stats"], **infill_stats}, ctx.cfg, first["decision"])
+    record = {"stage": "final", "problems": first["problems"], "samples": first["samples"], "stats": first["stats"],
+              "decision": first["decision"], "infill_stats": infill_stats, "infill": infill,
+              "final": pilot.final(first["decision"], infill)}
+    path = write_decision(ctx, record)
+    return {**record, "decision_file": str(path)}
+
+
+# ---------------------------------------------------------------- selection
+def difficulty(ctx, ids, ar_rows):
+    """Distribution of MATH level and subject (when present) and of the plain AR generator's per-problem accuracy."""
+    from collections import Counter
+    acc = {}
+    for r in ar_rows:
+        acc.setdefault(r["pid"], []).append(r["correct"])
+    bins = Counter()
+    for i in ids:
+        v = acc.get(i) or [0]
+        a = sum(v) / len(v)
+        bins["0-25%" if a < .25 else "25-50%" if a < .5 else "50-75%" if a < .75 else "75-100%"] += 1
+    probs = [ctx.dataset.problem(i) for i in ids]
+    return {"problems": len(ids), "level": dict(sorted(Counter(str(p.get("level")) for p in probs).items())),
+            "subject": dict(sorted(Counter(str(p.get("subject")) for p in probs).items())),
+            "ar_accuracy": {k: bins[k] for k in ("0-25%", "25-50%", "50-75%", "75-100%")}}
+
+
+def run_select(ctx, t, out):
+    from .diversity import mean_cosine_distance
+    from .measure import read_rows, select
+    from .util import mean
+    p, cfg = t["params"], ctx.cfg
+    ids, _ = ctx.pool(p["task"])
+    problems = [ctx.dataset.problem(i) for i in ids]
+    n_shards = len(shards(ctx, p["task"]))
+    rows, hours, settings = {s: [] for s in SOURCES}, {}, {}
+    for src in SOURCES:
+        for kk in range(n_shards):
+            sid = f"gen/{src}/{p['task']}/g{p['gen_seed']}/shard{kk:03d}"
+            rows[src] += read_rows(ctx.runs / PAIR / sid / "samples.jsonl.gz")
+            c = ctx.complete(sid) or {}
+            hours[src] = hours.get(src, 0.) + c.get("generation_seconds", 0.) / 3600
+            settings[src] = c.get("setting")
+    S = cfg["selection"]
+    selected, stats, intersection = select(problems, rows, k=S["k"], n=S["ngram"])
+    emb = ctx.embedder()
+    for src in rows:
+        stats[src]["generation_gpu_hours_measured"] = hours[src]
+        stats[src]["setting"] = settings[src]
+        stats[src]["selected_embedding_distance"] = mean([mean_cosine_distance(emb.encode(selected[i][src]))
+                                                          for i in intersection])
+    write_json(out / "selected.json", {"k": S["k"], "intersection": intersection, "selected": selected})
+    return {"task": p["task"], "gen_seed": p["gen_seed"], "k": S["k"], "pool": len(problems),
+            "intersection": len(intersection), "generators": stats,
+            "difficulty": {"pool": difficulty(ctx, ids, rows["ar"]),
+                           "intersection": difficulty(ctx, intersection, rows["ar"])},
+            "selected_sha256": sha256_file(out / "selected.json")}
+
+
+# ---------------------------------------------------------------- student SFT data
+def condition_examples(cond, pool_problems, selected, k):
+    """[(pid, source, text)] of one epoch of a condition. A and E: references of the pool. B, C, Cp: the references
+    plus the k selected solutions of the diffusion / ar / ar-div source on every intersection problem. D: the
+    references plus k more copies of the reference on every intersection problem (cycled further to match B)."""
+    base = [(p["id"], "reference", p["solution"]) for p in pool_problems]
+    if cond in ("A", "E"):
+        return base
+    inter = selected["intersection"]
+    sel = selected["selected"]
+    if cond == "D":
+        refs = {p["id"]: p["solution"] for p in pool_problems}
+        return base + [(pid, "reference-repeat", refs[pid]) for pid in inter for _ in range(k)]
+    src = CONDITION_SOURCE[cond]
+    extra = []
+    for pid in inter:
+        texts = sel[pid][src]
+        if len(texts) != k:
+            raise ValueError(f"{pid}: {len(texts)} selected {src} solutions, expected {k}")
+        extra += [(pid, src, x) for x in texts]
+    return base + extra
+
+
+def pack(token_counts, *, seed, tokens_per_update, epochs=None, updates=None, tag_=""):
+    """Steps (lists of example indices) from a stream of per-epoch shuffles. epochs: stop after that many epochs
+    (the last update may be short); updates: cycle epochs until exactly that many updates (token-matched
+    conditions). An update closes when its target tokens reach tokens_per_update."""
+    if (epochs is None) == (updates is None):
+        raise ValueError("give epochs or updates")
+    steps, current, used, epoch = [], [], 0, 0
+    n = len(token_counts)
+    if n == 0:
+        raise ValueError("no examples")
+    while True:
+        if epochs is not None and epoch >= epochs:
+            break
+        for i in shuffled(range(n), seed, "sft-order", tag_, epoch):
+            current.append(i)
+            used += token_counts[i]
+            if used >= tokens_per_update:
+                steps.append(current)
+                current, used = [], 0
+                if updates is not None and len(steps) == updates:
+                    return steps
+        epoch += 1
+    if current:
+        steps.append(current)
+    return steps
+
+
+def student_runtime(ctx, student, task_name, seed):
+    S = ctx.cfg["student_sft"]
+    return ctx.runtime("ar", student, task_name=task_name, chat=False, lora_cfg=S["lora"],
+                       adapter_seed=stable_seed(seed, "student-adapter"))
+
+
+
+def build_sft_plan(ctx, t, out, rt):
+    p, cfg = t["params"], ctx.cfg
+    S, k = cfg["student_sft"], cfg["selection"]["k"]
+    ids, _ = ctx.pool(p["task"])
+    problems = [ctx.dataset.problem(i) for i in ids]
+    cond = p["condition"]
+
+    def selection():
+        return read_json(ctx.runs / PAIR / f"select/{p['task']}/g{p['gen_seed']}" / "selected.json")
+
+    def tokenized(examples):
+        return [{"pid": pid, "source": src, "prompt_ids": rt.prompt_ids(ctx.dataset.problem(pid)),
+                 "target_ids": rt.target_ids(text)} for pid, src, text in examples]
+
+    order_tag = f"{p['study']}"
+    if cond in ("A", "B"):     # their own number of epochs
+        rows = tokenized(condition_examples(cond, problems, None if cond == "A" else selection(), k))
+        steps = pack([len(r["target_ids"]) for r in rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
+                     epochs=S["epochs"], tag_=order_tag + cond)
+        matched = None
+    else:   # C, Cp, D, E: the update count of B (same student, task, seed); tokens then match up to one example per update
+        sel = selection()
+        b_rows = tokenized(condition_examples("B", problems, sel, k))
+        b_steps = pack([len(r["target_ids"]) for r in b_rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
+                       epochs=S["epochs"], tag_=order_tag + "B")
+        rows = tokenized(condition_examples(cond, problems, sel, k))
+        steps = pack([len(r["target_ids"]) for r in rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
+                     updates=len(b_steps), tag_=order_tag + cond)
+        matched = {"to": "B", "updates": len(b_steps),
+                   "tokens": sum(len(b_rows[i]["target_ids"]) for s in b_steps for i in s)}
+    write_jsonl(out / "sft-data.jsonl", rows)
+    plan = {"kind": "sft", "objective": "gem" if cond == "E" else "ce", "model": p["student"], "condition": cond,
+            "seed": p["seed"], "adapter_seed": stable_seed(p["seed"], "student-adapter"), "lr": S["lr"],
+            "clip": S["clip"], "micro_batch": S["micro_batch"], "tokens_per_update": S["tokens_per_update"],
+            "lora": S["lora"], "checkpoint_every": cfg["runtime"].get("checkpoint_every", 32),
+            "data": {"file": str(out / "sft-data.jsonl"), "sha256": sha256_file(out / "sft-data.jsonl")},
+            "matched": matched, "checkpoint_rule": "last checkpoint after the fixed number of updates", "steps": steps}
+    if cond == "E":
+        plan["gem"] = dict(S["gem"])
+    return plan, rows
+
+
+def run_sft(ctx, t, out):
+    from .train import SFTRun
+    p = t["params"]
+    rt = student_runtime(ctx, p["student"], p["task"], p["seed"])
+    plan, rows = build_sft_plan(ctx, t, out, rt)
+    result = SFTRun(rt, plan, out / "run", report=ctx.report).run()
+    return {**result, "condition": p["condition"], "objective": plan["objective"], "examples_per_epoch": len(rows),
+            "matched": plan["matched"], "target_tokens": sum(len(rows[i]["target_ids"]) for s in plan["steps"] for i in s)}
+
+
+def run_grpo(ctx, t, out):
+    from .scoring import score
+    from .train import GRPORun
+    p, cfg = t["params"], ctx.cfg
+    R = cfg["grpo"]
+    rt = student_runtime(ctx, p["student"], p["task"], p["seed"])
+    start = ctx.complete(p["start"])
+    ids, _ = ctx.pool(p["task"])
+    order = shuffled(ids, p["seed"], "grpo-order", p["task"])   # the same for every condition of a seed
+    per = R["problems_per_update"]
+    steps = []
+    for u in range(R["updates"]):
+        chosen = [order[(u * per + j) % len(order)] for j in range(per)]
+        steps.append({"problems": chosen, "cycle": (u * per) // len(order)})
+    tracked = p["study"] in cfg["track"]["studies"]
+    plan = {"kind": "grpo", "model": p["student"], "condition": p["condition"], "seed": p["seed"],
+            "start": {"task": p["start"], "adapter": start["adapter"], "sha256": start["adapter_sha256"]},
+            "lr": R["lr"], "clip": R["clip"], "group": R["group"], "temperature": R["temperature"],
+            "top_p": R["top_p"], "max_new": cfg["tasks"][p["task"]]["student_length"], "clip_eps": R["clip_eps"],
+            "kl_beta": R["kl_beta"], "minibatches": R["minibatches"], "sample_batch": R["sample_batch"],
+            "logprob_batch": R["logprob_batch"], "curve_every": R["curve_every"],
+            "snapshot_every": cfg["track"]["every"] if tracked else 0,
+            "checkpoint_every": cfg["runtime"].get("checkpoint_every", 32), "steps": steps}
+    problems = {pid: ctx.dataset.problem(pid) for pid in ids}
+    result = GRPORun(rt, plan, out / "run", problems=problems, score=score, report=ctx.report).run()
+    return {**result, "condition": p["condition"]}
+
+
+def eval_problems(ctx, set_name, ids=None):
+    rows = ctx.dataset.eval_set(set_name, ctx.cfg["eval"].get("limit"))
+    if ids is None:
+        return rows
+    by = {r["id"]: r for r in rows}
+    return [by[i] for i in ids]
+
+
+def run_eval(ctx, t, out):
+    from .measure import evaluate
+    from .train import load_adapter
+    p, cfg = t["params"], ctx.cfg
+    E = cfg["eval"]
+    rt = student_runtime(ctx, p["student"], p["task"], p["seed"])
+    done = ctx.complete(p["adapter"])
+    load_adapter(done["adapter"], rt, sha256=done["adapter_sha256"])
+    set_name = cfg["tasks"][p["task"]]["eval_set"]
+    problems = eval_problems(ctx, set_name)
+    S = cfg["selection"]
+    samples = E["samples_sft"] if p["phase"] == "sft" else E["samples_grpo"]
+    summary = evaluate(rt, problems, eval_seed=E["eval_seed"], set_name=set_name, samples=samples,
+                       pass1_samples=E["pass1_samples"], temperature=E["temperature"], top_p=E["top_p"],
+                       max_new=cfg["tasks"][p["task"]]["student_length"], out_dir=out,
+                       batch_seqs=E["sample_batch"], embedder=ctx.embedder(), n=S["ngram"],
+                       near_duplicate=S["near_duplicate"], auc_k=E["auc_k"],
+                       heldout=problems if E.get("heldout_loss") else None,
+                       meta={"task": t["id"], "adapter_task": p["adapter"], "policy_hash": done["final_policy_hash"]})
+    if p["phase"] == "grpo":
+        summary["mixed_groups_first_update"] = done.get("mixed_groups_first_update")
+        curve = done.get("curve") or []
+        summary["mixed_groups_first_window"] = (1 - curve[0]["identical_groups"]) if curve else None
+    return {**summary, "study": p["study"], "condition": p["condition"], "seed": p["seed"], "phase": p["phase"],
+            "rows_sha256": sha256_file(out / "eval.rows.jsonl.gz")}
+
+
+def run_track(ctx, t, out):
+    """Exploratory: every snapshot of a GRPO run (every track.every updates) on the tracking subset."""
+    from .measure import evaluate
+    from .train import load_adapter
+    p, cfg = t["params"], ctx.cfg
+    E, T = cfg["eval"], cfg["track"]
+    rt = student_runtime(ctx, p["student"], p["task"], p["seed"])
+    done = ctx.complete(t["deps"][0])
+    set_name = cfg["tasks"][p["task"]]["eval_set"]
+    problems = eval_problems(ctx, set_name, track_ids(ctx, set_name))
+    S = cfg["selection"]
+    snaps = []
+    for snap in done.get("snapshots", []):
+        name = f"u{snap['step']}"
+        if not (out / f"{name}.json").exists():
+            load_adapter(snap["adapter"], rt, sha256=snap["sha256"])
+            evaluate(rt, problems, eval_seed=E["eval_seed"], set_name=set_name, samples=T["samples"],
+                     pass1_samples=E["pass1_samples"], temperature=E["temperature"], top_p=E["top_p"],
+                     max_new=cfg["tasks"][p["task"]]["student_length"], out_dir=out, batch_seqs=E["sample_batch"],
+                     embedder=ctx.embedder(), n=S["ngram"], near_duplicate=S["near_duplicate"], auc_k=0,
+                     meta={"snapshot": snap["step"]}, rows_name=f"{name}.rows.jsonl.gz", summary_name=f"{name}.json")
+        s = read_json(out / f"{name}.json")
+        snaps.append({"step": snap["step"], "rows": f"{name}.rows.jsonl.gz", "pass@1": s["pass@1"],
+                      "pass@k": s["pass@k"], "diversity": s["diversity"], "entropy": s.get("entropy")})
+    return {"study": p["study"], "condition": p["condition"], "seed": p["seed"], "phase": "track",
+            "problems": len(problems), "snapshots": snaps}

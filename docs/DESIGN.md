@@ -1,0 +1,147 @@
+# Design (copy) and implementation choices
+
+Part 1 is a verbatim copy of `sft-diffusion-rl-paper/docs/DESIGN-v0.2.0-2026-12-03.md` (paper repository commit
+3d99c7a; it replaces design v0.1.1, under which nothing was run; v0.1.x is in that repository). Definitions the
+manuscript fixed after the design (paper commit eb69f37, `paper/evidence/number-sources.md` v0.2.0 rows) are
+implemented exactly and listed at the top of Part 2. Part 2 records every choice the design leaves open, as
+implemented here, before any run.
+
+## Part 1: design (Korean, verbatim)
+
+## 설계 v0.2.0 (2026-12-03, 실행 전) — 선행 조사(docs/survey/01–03) 반영
+
+v0.1.1을 대체한다. 바뀐 점과 이유를 함께 적는다.
+
+## 0단계: 생성기 예비 실험 (게이트, 사전 고정)
+- MATH train에서 무작위 200문제(고정 seed), 문제당 16샘플.
+- Dream 설정 격자: alg ∈ {origin(무작위 순서), entropy, maskgit_plus}, alg_temp ∈ {0, 0.5}, temperature ∈ {0.6, 1.0}, steps = 길이, 샘플링은 float64(알려진 float32 온도 버그 회피).
+- AR(Qwen2.5-7B-Instruct, 두 생성기 모두 D로 미세조정한 뒤) 설정: temperature ∈ {0.6, 1.0, 1.2}, 그리고 "앞 풀이와 다른 방법으로 풀라"는 지시 프롬프트(C′용) × temperature 1.0.
+- 측정: 정답률, 문제당 서로 다른 풀이 방법 수(LLM 판정), 서로 다른 계산식 집합 수.
+- 선택 규칙: 각 생성기에서 정답률이 AR(T=1.0) 정답률 −5점 이상인 설정 중 문제당 서로 다른 방법 수가 가장 많은 설정을 본실험에 쓴다(C는 AR T=1.0 고정, C′는 AR 중 최다 방법 설정).
+- 게이트: 정답률을 맞춘 상태에서 Dream의 서로 다른 방법 수가 C′보다 크지 않으면 "생성기 다양성 우위 없음"을 기록하고, Dream 생성을 정답을 주고 풀이를 채우는 방식(answer-conditioned infilling, AR이 기본으로 못 하는 방식)으로 바꿔 같은 예비 실험을 한 번 더 한다. 그것도 실패하면 본실험은 그대로 돌리되 결과를 부정적 결과로 보고하고, 방식 2(모델 자체를 diffusion으로 전환)를 추가 실험으로 등록한다.
+
+## 조건 (같은 학생, 같은 문제, 같은 seed, GRPO 동일)
+- A 참고 풀이만 SFT.
+- B 참고 + Dream 생성 풀이 k개.
+- C 참고 + AR 생성 풀이 k개 (T=1.0, 같은 필터·선택).
+- C′ 참고 + AR "다른 방법" 지시 풀이 k개 (다양성을 맞춘 AR 대조).
+- D 참고 풀이 반복 (B와 토큰·업데이트 수 일치).
+- E 참고 풀이만, 다양성 유지 SFT 손실(GEM, Li et al. ICLR 2025), B와 같은 업데이트 수.
+추가 풀이는 모든 생성기(Dream, AR, AR-지시)가 정답 k개 이상을 낸 문제의 교집합에서만 쓰고, 교집합의 난이도 분포를 보고한다.
+
+## 과제·학생
+- 1차: Qwen2.5-1.5B(base), MATH train 레벨 1–5, 평가 MATH-500, seed 8.
+- 반복: Qwen2.5-1.5B on GSM8K(seed 5), Qwen3-1.7B-Base on MATH(seed 5), OLMo-2-0425-1B on GSM8K(seed 5, Qwen 밖 학생; 내려받기 실패 시 기록 후 생략).
+- 1차를 MATH로 바꾼 이유: 같은 학생·GSM8K·GRPO에서 다양화 이득이 0.1점이었다(EquivAug).
+
+## 가설 (한쪽 대응 t, seed 단위, α=0.05)
+- 1차 가족(Holm): H1 B > D (RL 뒤 pass@1), H2 B > C′ (RL 뒤 pass@1).
+- 2차(기록): B > C, B > E, B > A.
+- H3 기제: RL 전 SFT 모델의 문제당 서로 다른 풀이 방법 수(LLM 판정)에서 B > C′, B > A. 계산식 집합 수와 임베딩 거리는 보조.
+- H4: RL 뒤 pass@k 곡선 아래 넓이(k=1..64)에서 B ≥ A − 1점.
+- 탐색(기록): RL 32업데이트마다 다양성·pass@k 추적(EliteReplay 대응), RL 전 엔트로피·held-out 손실·혼합 보상 비율과 RL 뒤 정확도의 관계.
+
+## 다양성 판정(LLM)
+- 판정 모델: Qwen3-14B(생성기와 다른 크기·세대), 풀이 쌍마다 "같은 방법인가" 판정, 문제당 방법 군집 수.
+- 보정: 2606.29985가 공개한 다중 풀이 MATH 문제 집합을 내려받을 수 있으면 그 표시와의 일치도를 보고한다(실패 시 기록).
+
+## SFT 체크포인트 규칙
+- SFT는 고정 업데이트 수의 마지막 체크포인트를 쓴다(최고 pass@1로 고르지 않음).
+
+## 비용
+- v0.1.1 약 493 GPU-시간 + 예비 실험·C′·E·OLMo·LLM 판정 약 +150, 합계 약 650 GPU-시간(추정, H100 32장으로 약 20–25시간).
+
+## Part 2: implementation choices (code: src/sdrl, settings: configs/main.json, registration: configs/prereg.json)
+
+Fixed by the manuscript (eb69f37), implemented exactly:
+- pass@k AUC = mean of pass@k over k = 1..64 (unbiased estimator), in percent; 64 evaluation samples per problem after
+  RL; pass@1 = mean accuracy over all evaluation samples (64 after RL, 16 before RL).
+- H3 approach count = number of approach groups among the correct solutions in the first 16 samples of a problem,
+  averaged over problems with at least two correct solutions; H3 supported only if both one-sided tests (B > C',
+  B > A) reject; no adjustment inside H3.
+- C' = the AR setting chosen by the same selection rule over all four AR settings (T 0.6 / 1.0 / 1.2 and the instructed
+  prompt at T 1.0): most approaches among settings with accuracy >= AR(T=1.0) - 5 points. C stays AR at T = 1.0.
+- A is trained for the same epochs as B; C, C', D and E for B's number of updates. SFT uses the last checkpoint after
+  the fixed number of updates.
+
+Pilot (`pilot.py`, tasks `pilot/*`):
+- Problems: 200 drawn with seed 20261203 from the MATH training pool (levels 1-5), 16 samples per setting, generators
+  after fine-tuning on the MATH references. The chosen settings are used for both tasks (GSM8K and MATH).
+- Dream: steps = generation length (512 for MATH), top-p 0.95, token draws in float64 (Dream's module-level
+  `sample_tokens` replaced by `dream_compat.float64_sample_tokens`, chunked over positions; the remasking confidence is
+  then stored by Dream in the model dtype). `origin` ignores alg_temp, so its two alg_temp settings are the same sampler
+  with independent seeds; they are kept (the design's 12 settings) and act as a replicate.
+- AR "different method" prompt (C' candidate): sequential prompting chosen over a fixed instruction. Sample j of a
+  problem is drawn after samples 0..j-1; its user message is the standard one plus the last 3 earlier samples of that
+  problem (all of them, correct or not, so the gold answer never selects them) and the instruction to use a different
+  method (`prompts.py`). Sample 0 gets the standard message. Window 3 keeps prompt + 3 x 512 + 512 tokens in 4,096.
+- Accuracy = share of correct samples (answer rule). Approach count as H3 (judge on correct samples, problems with
+  >= 2 correct). Distinct equation sets recorded (same problems).
+- Rule: floor = acc(AR T=1.0) - 5 points; per generator the setting with the most approaches among settings at or
+  above the floor; ties: higher accuracy, then grid order; if none reaches the floor, the most accurate (recorded).
+- Gate: passed if approaches(chosen Dream) > approaches(AR'); equal counts fail. Written to runs/sdrl/pilot/decision.json
+  by `pilot/decide`; Dream generation reads `pilot/final`, AR' generation reads `pilot/decide`.
+- Gate failed: the 12 Dream settings again with answer-conditioned infilling (`pilot/gen/dream-infill-*`): the last
+  positions of the generation region are fixed to "\n\nTherefore, the final answer is $\boxed{<gold>}$." (MATH) or
+  "\n#### <gold>" (GSM8K) plus the end token before the first denoising step (Dream's generation_tokens_hook_func); only
+  the body is masked. End/pad tokens inside the body are dropped. A sample is correct (= verified) when its body alone
+  reaches the gold answer (`scoring.verified_body`: the answer rule on the body, else its last math span or number; a
+  wrong answer line in the body fails). Same rule and gate (floor and AR' unchanged). Main study: gate passed -> Dream
+  at its choice; else infilling passed -> Dream with infilling at the infilling choice (both tasks); else Dream at the
+  first choice and the outcome recorded as negative (student-as-diffusion registered as a follow-up). The main study
+  runs in every case.
+
+Judge (`judge.py`, tasks `*/judge`, `pilot/judge/*`, `judge/calibration`):
+- Qwen/Qwen3-14B (pinned 40c06982), chat template with thinking off, no adapter. Every pair of correct solutions of a
+  problem (i < j, solution i first) is judged once: next-token logits of "A" (same approach) vs "B" (different);
+  texts equal after normalization are "same" without a call. Solutions cut to 1,024 judge tokens. All pairs of a task
+  are batched (sorted by length, micro-batches of 8).
+- Grouping rule from the pairwise decisions: in sample order, a solution joins the existing group with the largest
+  share of "same" judgments against its members if that share is above one half (ties: earlier group), else it starts
+  a new group (no chaining through single links).
+- Cache: judgments.jsonl in the task directory, keyed by sha256(model, prompt version, problem, pair); a restarted task
+  judges only missing pairs.
+- Problems judged: a fixed subset of 200 evaluation problems per set (seed 20261203; the first 100 of it are the
+  tracking subset); all 200 pilot problems. Judged: every SFT evaluation (H3), GRPO evaluations of the primary study,
+  tracking snapshots of the primary study.
+- Calibration: the multi-approach MATH set released with arXiv 2606.29985 (github.com/helmsman12/LLM_reasoning_diversity
+  data/eval.jsonl, commit 9057288, MIT; 446 problems with a recorded number of distinct approaches among 3-4 listed
+  approaches, decided by the authors' human-calibrated GPT-5.2 judge) was downloadable; the trimmed file is committed
+  (data/calibration/approaches.json; the cluster has no GitHub access). The judge groups the listed approaches (name,
+  core idea, plan) of each problem with the same prompt and rule; reported: exact agreement of the group count with
+  the label, agreement within one, and agreement/kappa on "all listed approaches are distinct". The release has
+  approach-level labels, not labels on solutions, so this calibrates the judge on approach descriptions.
+
+Conditions and data:
+- Sources: diffusion (Dream at the pilot's setting), ar (Qwen2.5-7B-Instruct at T 1.0, standard prompt), ar-div (AR'
+  setting; generated separately with its own seeds even when it equals the ar setting). Each 16 samples per problem.
+- Intersection: problems where all three sources have >= k = 4 verified, distinct correct solutions. Its difficulty
+  distribution (MATH level, subject, plain-AR per-problem accuracy in quartile bins) is reported next to the pool's.
+- E: GEM loss on the references (Li et al., ICLR 2025, arXiv 2408.16673, Algorithm 1 and Appendix B; checked against the
+  authors' code github.com/liziniu/GEM sft_trainer_v2.gem_loss): per target token, q = softmax(z / beta) and weights
+  w_j = sigmoid(0.01 (z_j - z_y)) without gradient, loss = sum_j q_j w_j (log f_j - log f_y); beta 0.7, h log-sigmoid
+  (the paper's experiments and the code default); summed over tokens and divided by the target tokens of the update,
+  like CE; B's update count, same LoRA, learning rate and token packing.
+- OLMo-2-0425-1B (pinned a1847dff) is an optional study: a missing repository, or three rounds of failed download
+  tries, writes runs/sdrl/unavailable/olmo-2-0425-1b.json and its tasks leave the queue; report and status say so.
+
+Evaluation and exploratory measures:
+- Before RL 16 samples, after RL 64 samples per problem, T 0.6. Diversity measures (approaches, equation sets,
+  embedding distance) on the first 16 samples in both phases.
+- Token entropy: mean next-token entropy (temperature 1) along the sampled evaluation responses. Held-out loss: mean
+  token cross-entropy of the evaluation set's reference solutions (processed.json now keeps them; they are never shown
+  to a model). Mixed-reward fraction: share of GRPO groups with both rewards in the first 32 updates.
+- Tracking (primary study): GRPO saves the adapter every 32 updates (u32 ... u192); `grpo/.../track` evaluates each on
+  the first 100 judge-subset problems with 16 samples, `track/judge` counts approaches. Reported with the reward and
+  identical-group curves; Spearman correlations of the pre-RL quantities with pass@1 after RL. No tests.
+
+Data: MATH training pool levels 1-5 (7,495 problems; one problem also in MATH-500 dropped), GSM8K 7,473. The
+processed file was rebuilt from the same pinned sources to keep the evaluation references (sha256 806fac6e...);
+training items are unchanged.
+
+Unchanged from v0.1.1 (see the code): generator fine-tuning (LoRA r64, 3 epochs, lr 1e-4, same updates for both),
+selection (word 3-gram Jaccard greedy max-min, k 4), student SFT (LoRA r64, lr 1e-4, 2 epochs for A and B, 16,384
+target tokens per update), GRPO (200 updates x 16 problems x group 8, KL-free, eps 0.2), answer rule, prompts of the
+students and generators, generation lengths 256 (GSM8K) / 512 (MATH).
+
+Planning GPU-hours: `estimates_hours` in configs/main.json (FLOP-based estimates, not measurements); see README.
