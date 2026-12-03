@@ -210,3 +210,14 @@ Recorded in configs/prereg.json "registration_history". Each change is in the co
 
 Planned GPU-hours after these changes: README (tracking 33.2 -> 57.3 GPU-h; 16 fewer MATH pool problems -1.1 GPU-h;
 total 1,254.6 -> 1,277.5 GPU-h, with the arithmetic).
+
+## Part 4: Dream pilot grid widened for diversity (2026-12-03, before any run)
+
+The study's premise is that Dream adds solution diversity between SFT and RL, so the pilot should offer Dream its
+most diverse usable samplers. Change: temperature {0.6, 1.0} -> {0.6, 1.0, 1.2} (AR already had 1.2) and alg_temp
+{0, 0.5} -> {0, 0.5, 1.0} (more random unmasking order for entropy and maskgit_plus); origin, which ignores alg_temp,
+is run once per temperature instead of as a replicate. 12 -> 21 Dream settings (infilling pilot likewise). The rule
+(most approaches among settings with accuracy >= AR(T=1.0) - 5 points), the gate, top-p 0.95 and the AR settings are
+unchanged, so a too-noisy setting is still excluded by the accuracy floor. Cost: pilot 155 -> 270 GPU-h, total
+1,277.5 -> 1,392.1 GPU-h (`python -m sdrl queue dry-run`); the dependency chain is unchanged (more shards, same shard
+length).

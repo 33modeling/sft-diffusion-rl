@@ -20,7 +20,15 @@
   "ar": {"model": "Qwen/Qwen2.5-7B-Instruct", "kind": "ar", "batch": 128, "engine": "auto"}
  },
  "pilot": {"task": "math", "problems": 200, "samples": 16, "seed": 20261203, "shard_problems": 25,
-           "diffusion": {"alg": ["origin", "entropy", "maskgit_plus"], "alg_temp": [0.0, 0.5], "temperature": [0.6, 1.0],
+           "diffusion": {"alg": ["origin", "entropy", "maskgit_plus"], "alg_temp": [
+    0.0,
+    0.5,
+    1.0
+   ], "temperature": [
+    0.6,
+    1.0,
+    1.2
+   ],
                          "top_p": 0.95},
            "ar": {"temperature": [0.6, 1.0, 1.2], "top_p": 0.95, "instructed": {"temperature": 1.0, "window": 3}},
            "reference_temperature": 1.0, "floor_points": 5},

@@ -9,8 +9,8 @@ sampled from a fine-tuned masked diffusion LM (Dream-v0-Instruct-7B), raise accu
 than repeating the references and more than solutions from an AR generator of the same base family
 (Qwen2.5-7B-Instruct) made comparably diverse?
 
-**Stage 0, generator pilot** (`src/sdrl/pilot.py`): 200 MATH training problems x 16 samples under 12 Dream settings
-(remasking alg x alg_temp x temperature, float64 draws) and 4 AR settings (T 0.6 / 1.0 / 1.2, and T 1.0 with a
+**Stage 0, generator pilot** (`src/sdrl/pilot.py`): 200 MATH training problems x 16 samples under 21 Dream settings
+(remasking alg x alg_temp x temperature, widened for diversity, float64 draws) and 4 AR settings (T 0.6 / 1.0 / 1.2, and T 1.0 with a
 sequential "use a different method than the earlier solutions" prompt). Accuracy, approach count (Qwen3-14B judge) and
 equation sets per setting; the registered rule picks the Dream setting and the AR' setting (most approaches with
 accuracy >= AR(T=1.0) - 5 points); the gate asks whether Dream has more approaches than AR'. If not, the Dream part is
@@ -73,9 +73,9 @@ measured/planned ratios as tasks finish.
 | Stage | Tasks | GPU-hours (planned) |
 |---|---:|---:|
 | Generator fine-tuning (Dream, Qwen-7B; GSM8K, MATH) | 4 | 2 |
-| Pilot sampling, Dream (12 settings x 200 x 16, MATH) | 96 | 150 |
+| Pilot sampling, Dream (21 settings x 200 x 16, MATH) | 168 | 263 |
 | Pilot sampling, AR (4 settings) | 32 | 1 |
-| Pilot judge (16 settings), decision | 18 | 4 |
+| Pilot judge (25 settings), decision | 27 | 6 |
 | Generation, Dream (MATH 7,479 + GSM8K 7,473 problems x 16) | 936 | 598 |
 | Generation, AR T=1.0 and AR' (same problems) | 1,872 | 43 |
 | Selection | 2 | 0.2 |
@@ -85,8 +85,8 @@ measured/planned ratios as tasks finish.
 | Evaluation after GRPO (64 samples) | 138 | 86 |
 | Judge: SFT evals, primary GRPO evals, calibration | 187 | 46 |
 | Tracking every 25 updates (all studies: 138 runs x 8 points) + its judge (primary: 48 runs) | 186 | 57 |
-| **Total** | 3,887 | **≈ 1,278** |
-| Only if the gate fails: infilling pilot (12 Dream settings) + judge | 60 | +153 |
+| **Total** | 3,968 | **≈ 1,392** |
+| Only if the gate fails: infilling pilot (21 Dream settings) + judge | 189 | +268 |
 
 Tracking arithmetic (2026-12-03 change, before any run; `estimates_hours` unchanged). Evaluation cost per response is
 `eval_per_1000_responses` (MATH-500 0.02 GPU-h, GSM8K 0.008 GPU-h per 1,000 responses for a 1.5B student) times the
@@ -104,11 +104,13 @@ student-size factor (size / 1.5B); a run is tracked at 8 points (u25 ... u175 an
 
 Before the change (every 32 updates, primary only: 6 snapshots, 48 runs): 9.2 + 24.0 = 33.2 GPU-h. Tracking adds
 24.1 GPU-h; the 16 near-duplicate MATH problems dropped from the pool remove 1.1 GPU-h (generation, SFT); total
-1,254.6 -> 1,277.5 GPU-h (`python -m sdrl queue dry-run`).
+1,254.6 -> 1,277.5 GPU-h (`python -m sdrl queue dry-run`). Dream pilot grid widened for diversity
+(2026-12-03, before any run; 12 -> 21 settings: temperature 1.2 and alg_temp 1.0 added, origin once): pilot
+155 -> 270 GPU-h, total 1,277.5 -> 1,392.1 GPU-h.
 
 This is about twice the design's "about 650" (an estimate made before these counts): Dream generation over the
-full MATH pool (levels 1-5, 7,479 problems; about 468 GPU-h) and the Dream pilot (150 GPU-h) dominate, then GRPO on MATH at
-1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 165 GPUs keep that chain the limit (1,278 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them. The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
+full MATH pool (levels 1-5, 7,479 problems; about 468 GPU-h) and the Dream pilot (263 GPU-h) dominate, then GRPO on MATH at
+1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 180 GPUs keep that chain the limit (1,392 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them. The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
 pool (`tasks.math.pool_size`) would cut the largest item; it is not set because the design does not state one.
 
 ## Layout

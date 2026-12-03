@@ -24,10 +24,12 @@ def test_grid():
     from sdrl import pilot
     c = cfg()
     keys = [s["key"] for s in pilot.settings(c)]
-    assert len(keys) == 16 and keys[:4] == ["ar-t0.6", "ar-t1", "ar-t1.2", "ar-different-t1"]
-    assert "dream-maskgit_plus-at0.5-t0.6" in keys and pilot.reference_key(c) == "ar-t1"
+    assert len(keys) == 25 and keys[:4] == ["ar-t0.6", "ar-t1", "ar-t1.2", "ar-different-t1"]
+    assert "dream-maskgit_plus-at0.5-t0.6" in keys and "dream-entropy-at1-t1.2" in keys and "dream-origin-at0-t1.2" in keys
+    assert not any(k.startswith("dream-origin-at0.5") or k.startswith("dream-origin-at1") for k in keys)
+    assert pilot.reference_key(c) == "ar-t1"
     infill = pilot.settings(c, infill=True)
-    assert len(infill) == 12 and all(s["infill"] and s["generator"] == "diffusion" for s in infill)
+    assert len(infill) == 21 and all(s["infill"] and s["generator"] == "diffusion" for s in infill)
     assert pilot.setting_by_key(c, "ar-different-t1")["prompt"] == "different"
     ids = [f"math:x:{i}" for i in range(1000)]
     assert pilot.problems(c, ids) == pilot.problems(c, list(reversed(ids))) and len(pilot.problems(c, ids)) == 200

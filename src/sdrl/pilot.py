@@ -3,9 +3,11 @@
 Problems: `pilot.problems` (200) drawn with a fixed seed from the MATH training pool; `pilot.samples` (16) samples per
 problem and setting, from the generators fine-tuned on the MATH references (gen-sft/<g>/math). The settings chosen
 here are used for both tasks (GSM8K and MATH) of the main study.
-Grid: Dream alg in {origin, entropy, maskgit_plus} x alg_temp in {0, 0.5} x temperature in {0.6, 1.0}, top-p 0.95,
-steps = generation length, float64 token draws (origin ignores alg_temp, so its two alg_temp settings are the same
-sampler with different seeds: a replicate that shows the pilot's noise); AR temperature in {0.6, 1.0, 1.2} with the
+Grid (widened for diversity 2026-12-03, before any run): Dream alg in {origin, entropy, maskgit_plus} x alg_temp in
+{0, 0.5, 1.0} x temperature in {0.6, 1.0, 1.2}, origin only at alg_temp 0 (it ignores alg_temp), so 3 + 2 x 3 x 3 = 21
+settings; top-p 0.95, steps = generation length, float64 token draws. The added settings (temperature 1.2, as for AR,
+and the more random unmasking order alg_temp 1.0) give the rule more diverse candidates; the accuracy floor is
+unchanged. AR temperature in {0.6, 1.0, 1.2} with the
 standard prompt and temperature 1.0 with the "different method" prompt (prompts.py), top-p 0.95.
 Per setting: accuracy = share of correct samples (answer rule; for infilling: verified body), approach count
 (judge.py: mean over problems with >= 2 verified solutions of the number of approach groups), distinct equation sets
@@ -13,11 +15,11 @@ Per setting: accuracy = share of correct samples (answer rule; for infilling: ve
 settings' approach counts on the problems where both have >= 2 verified solutions (judge.common_subset).
 
 Selection rule: a = accuracy of AR at temperature 1.0 with the standard prompt; floor = a - 5 points. Separately for
-the 12 Dream settings and the 4 AR settings, the setting with the largest approach count among those with accuracy
+the 21 Dream settings and the 4 AR settings, the setting with the largest approach count among those with accuracy
 >= floor (ties: higher accuracy, then grid order); if no setting reaches the floor, the most accurate one (recorded).
 The AR setting chosen is AR' (condition C'); condition C always uses AR at temperature 1.0, standard prompt.
 Gate: passed when the approach count of the chosen Dream setting is larger than that of AR' (both satisfy the floor,
-or are recorded as not satisfying it). If it fails, the same pilot (same problems, same 12 Dream settings) is run once
+or are recorded as not satisfying it). If it fails, the same pilot (same problems, same 21 Dream settings) is run once
 with answer-conditioned infilling and the same rule and gate are applied (floor and AR' unchanged). Main study:
 gate passed -> Dream at its chosen setting; else infilling passed -> Dream with infilling at the infilling choice;
 else Dream at the first chosen setting, the premise recorded as not supported (negative result) and training the
@@ -48,6 +50,8 @@ def settings(cfg, *, infill=False):
     D = P["diffusion"]
     for alg in D["alg"]:
         for at in D["alg_temp"]:
+            if alg == "origin" and at != D["alg_temp"][0]:
+                continue   # origin ignores alg_temp: one alg_temp only, no duplicate sampler
             for t in D["temperature"]:
                 out.append({"key": f"dream{'-infill' if infill else ''}-{alg}-at{fmt_num(at)}-t{fmt_num(t)}",
                             "generator": "diffusion", "alg": alg, "alg_temp": float(at), "temperature": float(t),

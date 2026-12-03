@@ -46,12 +46,12 @@ def test_queue_shape(ctx):
     assert by["sft/qwen2.5-1.5b/math/A/s11"]["deps"] == ["data/math"]
     for c in ("B", "C", "Cp", "D", "E"):     # E needs B's update count, so it waits for the selection too
         assert set(by[f"sft/qwen2.5-1.5b/math/{c}/s11"]["deps"]) == {"data/math", "select/math/g1"}
-    # pilot: 12 Dream + 4 AR settings, 200 problems in shards of 50, one judge each, then decide and final
+    # pilot: 21 Dream + 4 AR settings, 200 problems in shards of 50, one judge each, then decide and final
     gens = [t for t in tasks if t["kind"] == "pilot_gen"]
-    assert len({t["params"]["key"] for t in gens}) == 16 and len(gens) == 16 * 8
+    assert len({t["params"]["key"] for t in gens}) == 25 and len(gens) == 25 * 8
     assert {t["params"]["key"] for t in gens if t["params"]["generator"] == "ar"} == {
         "ar-t0.6", "ar-t1", "ar-t1.2", "ar-different-t1"}
-    assert len(by["pilot/decide"]["deps"]) == 16 and by["pilot/final"]["deps"] == ["pilot/decide"]
+    assert len(by["pilot/decide"]["deps"]) == 25 and by["pilot/final"]["deps"] == ["pilot/decide"]
     assert all(t["params"]["task"] == "math" for t in gens)
     assert by["pilot/gen/dream-origin-at0-t0.6/shard00"]["deps"] == ["gen-sft/diffusion/math"]
     # main generation: Dream waits for the final pilot decision, AR' for the first, plain AR for nothing
@@ -70,13 +70,13 @@ def test_queue_shape(ctx):
     assert "judge/calibration" in by
     r = dry_run(ctx)
     assert r["total_gpu_hours"] > 0 and {"pilot", "judge", "generate", "track"} <= set(r["blocks"])
-    # a failed gate adds the infilling pilot (12 Dream settings) and makes pilot/final wait for it
+    # a failed gate adds the infilling pilot (21 Dream settings) and makes pilot/final wait for it
     decide = ctx.runs / "sdrl" / "pilot" / "decide"
     write_json(decide / "COMPLETE.json", {"decision": {"gate": {"passed": False}, "ar_prime": {"chosen": "ar-t1.2"}}})
     ctx2 = type(ctx)(ctx.cfg, root=ctx.root)
     by2 = {t["id"]: t for t in build_queue(ctx2)}
     infill = {t["params"]["key"] for t in by2.values() if t["kind"] == "pilot_gen" and "infill" in t["params"]["key"]}
-    assert len(infill) == 12 and len(by2["pilot/final"]["deps"]) == 13
+    assert len(infill) == 21 and len(by2["pilot/final"]["deps"]) == 22
     assert all("pilot/decide" in by2[f"pilot/gen/{k}/shard00"]["deps"] for k in infill)
     # an optional student that cannot be downloaded leaves the queue with everything of its study
     from sdrl.models import ModelMissing
