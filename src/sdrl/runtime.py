@@ -104,7 +104,10 @@ class Base:
         return self.tokenizer.encode(text, add_special_tokens=False)
 
     def decode(self, ids):
-        return self.tokenizer.decode(ids, skip_special_tokens=True)
+        """Text of ids without end/pad tokens. Dream's tokenizer does not treat <|im_end|> as special, so
+        skip_special_tokens alone left it in Dream texts (real-weight smoke) and from there in the SFT targets."""
+        drop = set(self.stop_ids) | {self.fill_id, self.pad_id}
+        return self.tokenizer.decode([t for t in ids if t not in drop], skip_special_tokens=True)
 
     def prompt_ids(self, problem, earlier=None):
         return self.render(problem, earlier) if earlier else self.render(problem)
@@ -257,7 +260,9 @@ class ARRuntime(Base):
             last = hidden[:, -1]
             weight = head.weight[cols.to(head.weight.device)]
             bias = head.bias[cols.to(head.weight.device)] if head.bias is not None else None
-            rows.append(F.linear(last.to(weight.dtype), weight, bias).float().cpu())
+            # float32 for the few columns: in bf16 logits near 30 are quantized to 0.125, so "A" and "B" often tied
+            # (real-weight smoke with Qwen3), and a tie counts as "same"
+            rows.append(F.linear(last.float(), weight.float(), bias.float() if bias is not None else None).cpu())
         return torch.cat(rows) if rows else torch.zeros(0, len(token_ids))
 
     def _token_values(self, pairs, micro_batch, fn):
@@ -309,7 +314,8 @@ def draw_tokens(logits, generators, temperature, top_p):
         sorted_logp = sorted_logp.masked_fill(drop, -float("inf"))
         logp = torch.full_like(logp, -float("inf")).scatter(-1, index, sorted_logp)
     noise = torch.stack([torch.rand(logits.shape[-1], generator=g, device=logits.device) for g in generators])
-    gumbel = -torch.log(-torch.log(noise.clamp_min(1e-20)).clamp_min(1e-20))
+    gumbel = -torch.log((-torch.log(noise.clamp_min(1e-20))).clamp_min(1e-20))   # -log(-log u); the inner minus
+    # must be applied before the clamp (it was applied after, which made every Gumbel value NaN and every draw token 0)
     return (logp + gumbel).argmax(-1)
 
 
@@ -341,6 +347,7 @@ class DreamRuntime(Base):
                                                        trust_remote_code=True)
         kw = self._load_kwargs()
         self.model = cls.from_pretrained(name, revision=revision, **kw)
+        dream_compat.fix_rotary(self.model)   # transformers 5.x leaves the rotary buffer uninitialised (dream_compat)
         self.model.config.use_cache = False   # Dream builds a KV cache every denoising step otherwise (unused)
         self._place(self.model)
         self._adapter(self.model, lora_cfg, adapter_seed, settings.get("gradient_checkpointing", True))

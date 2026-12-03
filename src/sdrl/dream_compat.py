@@ -15,8 +15,13 @@ Design v0.2.0 adds a fifth change (not a compatibility fix): Dream's module-leve
 float64_sample_tokens, which draws every token in float64 (Zheng et al., ICLR 2025: low-precision categorical
 sampling lowers the effective temperature) and processes the masked positions in chunks so the float64 copy of the
 logits stays small. Semantics are Dream's: temperature, top-p, top-k, then a categorical draw; confidence = the
-drawn token's probability, or the top-1 minus top-2 margin, or the negative entropy. The confidence is returned in
-float64 and stored by Dream in the model dtype (only the token draw is float64).
+drawn token's probability, or the top-1 minus top-2 margin, or the negative entropy. The confidence is computed in
+float64 and returned in the logits' dtype (Dream writes it into a tensor of that dtype; index assignment fails on a
+dtype mismatch), so only the token draw and the confidence computation are float64.
+A sixth change found with the real weights (2026-12-03): transformers 5.x builds the model on the meta device and
+loads only the checkpoint's tensors, so the rotary inverse frequencies (a non-persistent buffer Dream computes in
+__init__) are left uninitialised (zeros/garbage; the model then emits unrelated words). fix_rotary() recomputes them
+after loading; DreamRuntime calls it. A no-op when the buffer is already right (4.x).
 """
 from __future__ import annotations
 
@@ -102,10 +107,10 @@ def float64_sample_tokens(logits, temperature=0.0, top_p=None, top_k=None, margi
             confidence = top2[:, 0] - top2[:, 1]
         if neg_entropy:
             confidence = (probs * torch.log(probs + 1e-10)).sum(-1)
-        confidences.append(confidence)
+        confidences.append(confidence.to(logits.dtype))   # Dream stores it in a tensor of the logits' dtype
         tokens.append(x0)
     if not tokens:
-        return logits.new_zeros(0, dtype=torch.float64), logits.new_zeros(0, dtype=torch.long)
+        return logits.new_zeros(0), logits.new_zeros(0, dtype=torch.long)
     return torch.cat(confidences), torch.cat(tokens)
 
 
@@ -117,6 +122,26 @@ def patch_sampling(module):
     module.sample_tokens = float64_sample_tokens
     module._sdrl_float64 = True
     return True
+
+
+def fix_rotary(model):
+    """Recompute every rotary embedding's inv_freq (and original_inv_freq, attention_scaling) from its config; returns
+    the number of modules changed."""
+    import torch
+    changed = 0
+    for module in model.modules():
+        init = getattr(module, "rope_init_fn", None)
+        old = getattr(module, "inv_freq", None)
+        if init is None or not isinstance(old, torch.Tensor):
+            continue
+        inv, scaling = init(module.config, old.device, **(getattr(module, "rope_kwargs", None) or {}))
+        inv = inv.to(device=old.device, dtype=old.dtype)
+        if old.shape != inv.shape or not torch.equal(old, inv):
+            changed += 1
+        module.register_buffer("inv_freq", inv, persistent=False)
+        module.original_inv_freq = inv
+        module.attention_scaling = scaling
+    return changed
 
 
 def generation_config(model, **settings):

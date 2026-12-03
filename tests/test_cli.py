@@ -50,3 +50,18 @@ def test_data_manifest_pools_and_overlap():
     from sdrl.scoring import score
     sample = [d.problem(i) for i in d.pool("gsm8k")[0][:50]] + [d.problem(i) for i in d.pool("math")[0][:200]]
     assert all(score(p["solution"], p["gold"])["correct"] for p in sample)   # references pass the answer rule
+
+
+def test_generator_runtime_settings_override(monkeypatch):
+    """generators.<g>.runtime replaces runtime fields for that generator only (e.g. Dream on the CPU of a small-GPU
+    machine while the students use the GPU)."""
+    from sdrl import grid, runtime
+    seen = []
+    monkeypatch.setattr(runtime, "load", lambda kind, model, settings, **kw: seen.append((model, settings)) or type("R", (), {})())
+    cfg = grid.load_config(None, {"generators": {"diffusion": {"runtime": {"device": "cpu"}}}})
+    ctx = grid.Context(cfg)
+    ctx.revision = lambda repo: None
+    grid.generator_runtime(ctx, "diffusion", "math")
+    grid.generator_runtime(ctx, "ar", "math")
+    assert seen[0][1]["device"] == "cpu" and seen[0][1]["dtype"] == cfg["runtime"]["dtype"]
+    assert seen[1][1]["device"] == cfg["runtime"]["device"] and "runtime" not in cfg["generators"]["ar"]

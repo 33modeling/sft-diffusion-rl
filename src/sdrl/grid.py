@@ -167,15 +167,19 @@ class Context:
         self.report(stage=f"model {repo}")
         return ensure(repo, (self.cfg.get("model_revisions") or {}).get(repo), log=self.log)
 
-    def runtime(self, kind, model, *, task_name, chat, lora_cfg, adapter_seed, gpus=1):
-        key = (kind, model, task_name, chat, json.dumps(lora_cfg, sort_keys=True), adapter_seed, gpus)
+    def runtime(self, kind, model, *, task_name, chat, lora_cfg, adapter_seed, gpus=1, settings=None):
+        """settings: runtime fields that replace those of cfg["runtime"] for this model (generators.<g>.runtime, e.g.
+        {"device": "cpu"} to keep a generator off a small GPU)."""
+        settings = {**self.cfg["runtime"], **(settings or {})}
+        key = (kind, model, task_name, chat, json.dumps(lora_cfg, sort_keys=True), adapter_seed, gpus,
+               json.dumps(settings, sort_keys=True))
         if key not in self._runtime:
             from .runtime import load
             self._runtime.clear()
             self._gc()
             rev = self.revision(model)
             self.report(stage="loading")
-            self._runtime[key] = load(kind, model, self.cfg["runtime"], lora_cfg=lora_cfg, adapter_seed=adapter_seed,
+            self._runtime[key] = load(kind, model, settings, lora_cfg=lora_cfg, adapter_seed=adapter_seed,
                                       revision=rev, gpus=gpus, chat=chat, task=task_name)
         rt = self._runtime[key]
         rt.on_batch = lambda done, total: self.report(stage="sampling", done=done, total=total)
@@ -766,7 +770,8 @@ def generator_runtime(ctx, g, tn):
     G = ctx.cfg["generators"][g]
     S = ctx.cfg["generator_sft"]
     return ctx.runtime(G["kind"], G["model"], task_name=tn, chat=True, lora_cfg=S["lora"],
-                       adapter_seed=stable_seed("generator", g, tn, "adapter"), gpus=int(S.get("gpus", 1)))
+                       adapter_seed=stable_seed("generator", g, tn, "adapter"), gpus=int(S.get("gpus", 1)),
+                       settings=G.get("runtime"))
 
 
 def run_gen_sft(ctx, t, out):
