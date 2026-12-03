@@ -26,8 +26,10 @@ GRPO step (implemented here, no library): P problems of the step x g samples at 
   in T_mb and add no gradient; with beta = 0 their forward pass is skipped). k3 = exp(ref - logp) - (ref - logp) - 1
   against the start (SFT) adapter, only when beta > 0. Every condition gets the same problems in the same order,
   the same number of updates and the same number of responses (no dynamic sampling). With `snapshot_every` the
-  adapter is also saved after every that many updates (snapshots/u<step>.pt, before the last update) for the
-  exploratory tracking evaluation (design v0.2.0: every 32 RL updates).
+  adapter is also saved after every that many updates (snapshots/u<step>.pt, before the last update; the last one is
+  adapter.pt) for the held-out tracking evaluation (every 25 RL updates in every study, set before any run on
+  2026-12-03; design v0.2.0 said 32). The summary keeps the training-batch reward of every update
+  ("train_rewards") and the mean over windows of `curve_every` updates ("curve").
 SFT checkpoint rule (v0.2.0): the adapter after the last of the fixed number of updates is the SFT result; no
 checkpoint is chosen by accuracy.
 """
@@ -77,11 +79,12 @@ def load_adapter(path, runtime, *, sha256=None):
 
 
 class Run:
-    def __init__(self, runtime, plan, out_dir, *, report=None):
+    def __init__(self, runtime, plan, out_dir, *, report=None, guard=None):
         self.runtime, self.plan = runtime, plan
         self.out = Path(out_dir)
         self.plan_hash = sha256_json(plan)
         self.report = report
+        self.guard = guard or (lambda: None)   # raises when this worker lost its lease (grid.Context.check_lease)
 
     def start(self):
         if self.plan.get("start"):
@@ -118,7 +121,7 @@ class Run:
                 raise ValueError("policy hash mismatch on resume")
             rows = read_jsonl(self.out / "updates.jsonl")[:step]
         steps = self.plan["steps"]
-        every = int(self.plan.get("checkpoint_every", 32))
+        every = int(self.plan.get("checkpoint_every", 25))
         while step < len(steps):
             began = time.monotonic()
             row = self.step(optimizer, step, steps[step])
@@ -127,13 +130,16 @@ class Run:
             step += 1
             self._progress(step, len(steps))
             snap = int(self.plan.get("snapshot_every") or 0)
+            if (snap and step % snap == 0 and step < len(steps)) or step % every == 0 or step == len(steps):
+                self.guard()          # never write after another worker took the task over
             if snap and step % snap == 0 and step < len(steps):
-                path = self.out / "snapshots" / f"u{step}.pt"
-                if not path.exists():
-                    save_adapter(path, runtime, {"step": step, "plan_hash": self.plan_hash})
+                # always (re)written: after a resume from an earlier checkpoint the redone updates may differ in the
+                # last bits on a GPU, and the snapshot must belong to the trajectory that continues to the end
+                save_adapter(self.out / "snapshots" / f"u{step}.pt", runtime, {"step": step, "plan_hash": self.plan_hash})
             if step % every == 0 or step == len(steps):
                 write_jsonl(self.out / "updates.jsonl", rows)
                 self._checkpoint(optimizer, step)
+        self.guard()
         write_jsonl(self.out / "updates.jsonl", rows)
         sha = save_adapter(self.out / "adapter.pt", runtime, {"plan_hash": self.plan_hash})
         snaps = sorted((self.out / "snapshots").glob("u*.pt"), key=lambda q: int(q.stem[1:]))
@@ -274,8 +280,8 @@ class GRPORun(Run):
     """plan: kind "grpo", start {adapter, sha256}, steps [{"problems": [pid], "cycle"}], group, temperature, top_p,
     max_new, clip_eps, kl_beta, minibatches, sample_batch, logprob_batch, curve_every."""
 
-    def __init__(self, runtime, plan, out_dir, *, problems, score, report=None):
-        super().__init__(runtime, plan, out_dir, report=report)
+    def __init__(self, runtime, plan, out_dir, *, problems, score, report=None, guard=None):
+        super().__init__(runtime, plan, out_dir, report=report, guard=guard)
         self.problems, self.score = problems, score
 
     def prepare(self):
@@ -350,7 +356,7 @@ class GRPORun(Run):
                 "unfinished": sum(not s["finished"] for s in samples) / len(samples)}
 
     def summarize(self, rows):
-        every = int(self.plan.get("curve_every", 32))
+        every = int(self.plan.get("curve_every", 25))
         curve = []
         for s in range(0, len(rows), every):
             part = rows[s:s + every]
@@ -358,6 +364,10 @@ class GRPORun(Run):
                           "identical_groups": sum(r["identical_groups"] for r in part) / len(part),
                           "clip_fraction": sum(r["clip_fraction"] for r in part) / len(part),
                           "response_tokens": sum(r["response_tokens"] for r in part) / len(part)})
-        return {"responses": sum(r["responses"] for r in rows), "curve": curve,
+        # per-update training-batch rewards (the P x g responses of that update), kept apart from the held-out
+        # tracking evaluation (grid.run_track); analysis.intermediate exports both series
+        train_rewards = [{"update": k + 1, "reward_mean": r["reward_mean"], "identical_groups": r["identical_groups"],
+                          "responses": r["responses"]} for k, r in enumerate(rows)]
+        return {"responses": sum(r["responses"] for r in rows), "curve": curve, "train_rewards": train_rewards,
                 "mixed_groups_first_update": (1 - rows[0]["identical_groups"]) if rows else None,
                 "reward_first": curve[0]["reward"] if curve else None, "reward_last": curve[-1]["reward"] if curve else None}

@@ -1,10 +1,10 @@
 {
- "registered": "2026-12-03 (design v0.2.0, before any run; replaces the v0.1.1 registration of 2026-12-02, under which nothing was run)",
+ "registered": "2026-12-03 (design v0.2.0, before any run; replaces the v0.1.1 registration of 2026-12-02, under which nothing was run; amended 2026-12-03 before any run, see registration_history)",
  "design": "docs/DESIGN.md = design v0.2.0 (sft-diffusion-rl-paper docs/DESIGN-v0.2.0-2026-12-03.md, paper commit 3d99c7a; manuscript definitions eb69f37 paper/evidence/number-sources.md)",
  "alpha": 0.05,
  "unit_of_analysis": "training seed: one-sided paired t over seeds (the same seed for every condition), per study, on the study's evaluation set (MATH-500 for math studies, GSM8K test for gsm8k studies)",
  "studies": {
-  "primary": "Qwen/Qwen2.5-1.5B on MATH train levels 1-5 (7,495 problems), evaluated on MATH-500, 8 seeds",
+  "primary": "Qwen/Qwen2.5-1.5B on MATH train levels 1-5 (7,479 problems after removing evaluation overlap and near-duplicates), evaluated on MATH-500, 8 seeds",
   "rep-gsm8k": "Qwen/Qwen2.5-1.5B on GSM8K, 5 seeds (replication, outside the primary family)",
   "rep-qwen3": "Qwen/Qwen3-1.7B-Base on MATH levels 1-5, MATH-500, 5 seeds (replication)",
   "rep-olmo": "allenai/OLMo-2-0425-1B on GSM8K, 5 seeds (replication, student outside the Qwen family; if it cannot be downloaded this is recorded and the study is not run)"
@@ -12,7 +12,7 @@
  "pilot": {
   "problems": "200 MATH training problems drawn with seed 20261203; 16 samples per problem and setting; generators fine-tuned on the MATH references",
   "grid": "Dream: alg {origin, entropy, maskgit_plus} x alg_temp {0, 0.5} x temperature {0.6, 1.0}, top-p 0.95, steps = generation length, float64 token draws; AR: temperature {0.6, 1.0, 1.2} standard prompt, and temperature 1.0 with the sequential 'different method' prompt (last 3 earlier samples of the problem in the prompt)",
-  "measures": "accuracy = share of correct samples; approach count = mean over problems with >= 2 correct of the number of approach groups (judge) among the correct samples; distinct equation sets (recorded)",
+  "measures": "accuracy = share of correct samples; approach count = mean over problems with >= 2 verified (correct, finished, in format) samples of the number of approach groups (judge) among them; distinct equation sets (recorded); recorded next to the gate without deciding: both settings' approach counts on the problems where both have >= 2 verified",
   "selection_rule": "floor = accuracy of AR at T=1.0 (standard prompt) minus 5 points; separately for the 12 Dream and the 4 AR settings, the setting with the most approaches among those at or above the floor (ties: higher accuracy, then grid order; none at the floor: the most accurate). The AR choice defines AR' (condition C'); C is AR at T=1.0, standard prompt.",
   "gate": "passed if the chosen Dream setting has more approaches than AR'. If not: the same pilot once more with Dream answer-conditioned infilling (gold answer fixed at the end of the generation region; body verified on its own), same rule and gate. Main study: gate passed -> Dream at its choice; else infilling passed -> Dream with infilling at the infilling choice; else Dream at the first choice, reported as a negative result (premise not supported) with student-as-diffusion registered as follow-up. The main study runs in every case.",
   "decision_file": "runs/sdrl/pilot/decision.json"
@@ -50,7 +50,8 @@
    "metric": "before GRPO (SFT checkpoint): approach count = number of approach groups among the correct solutions in the first 16 samples, averaged over judge-subset problems with >= 2 correct",
    "comparison": "B > C' and B > A",
    "test": "two one-sided paired t tests, no adjustment inside H3; supported only if both reject",
-   "auxiliary": "distinct equation sets and MiniLM embedding distance, same comparisons (recorded tests)"
+   "auxiliary": "distinct equation sets and MiniLM embedding distance, same comparisons (recorded tests)",
+   "secondary": "approaches_common: the approach count of both compared conditions of a seed on the problems with >= 2 correct in both (common subset), with its problem count; reported next to the registered measure, no decision depends on it"
   },
   "H4": {
    "role": "secondary",
@@ -66,15 +67,23 @@
   }
  },
  "exploratory": [
-  "every 32 GRPO updates (primary study, all conditions): pass@1, pass@16 and approach count on the first 100 judge-subset problems (16 samples), reward and identical-reward-group fraction",
-  "before RL: token entropy of the student's samples, held-out loss on the evaluation references, mixed-reward fraction in the first 32 GRPO updates; Spearman correlations with pass@1 after RL over runs",
+  "every 25 GRPO updates (25, 50, ..., 200; all four studies, all conditions and seeds): held-out pass@1 and pass@16 on the first 100 judge-subset problems of the study's evaluation set (16 samples, T 0.6), and the approach count of those samples (primary study); the training-batch reward of every update and the identical-reward-group fraction, exported as a series separate from the held-out values (runs/analysis/intermediate.jsonl)",
+  "before RL: token entropy of the student's samples, held-out loss on the evaluation references, mixed-reward fraction in the first 25 GRPO updates; Spearman correlations with pass@1 after RL over runs",
   "approach count after RL (primary study)"
  ],
  "not_hypotheses": "comparisons expected regardless of the question (RL raises accuracy, more data raises SFT accuracy) are not counted",
  "config_sha256": {
-  "configs/main.json": "0b051159922caa046a2f78649e72f54ba94b8b5614e49d8fef85f3f7e5befcc5",
+  "configs/main.json": "635958aeb4dddfffe0298cf5bd2b694d7f8aef5a0ae68ea23b41ea8bc81439ea",
   "configs/h100.json": "cba3d9f28feffd58bddcd2d8f2081684cab4447c74bc8da461ae00421380ac5e"
  },
  "data_sha256": "806fac6eacd3aea1b6b8ecbf89582c21752e64693be795c9eefef29b234777db",
- "calibration_sha256": "3780b7ffcbffe7c4df2b1f05a0ee4e5de247169a41848a8e335f40488a37106e"
+ "calibration_sha256": "3780b7ffcbffe7c4df2b1f05a0ee4e5de247169a41848a8e335f40488a37106e",
+ "analysis_rules": "a test needs every registered seed of the study: a missing seed makes it 'incomplete' (no t, no p, not supported or rejected); all paired differences equal makes it 'degenerate' (no p-value); Holm over {H1, H2} only when both have a p-value",
+ "data_near_duplicates": "training problems dropped when a normalized question has character 5-gram Jaccard >= 0.5 or a shared word 13-gram with an evaluation question AND the same gold answer: MATH 16 (pool 7,495 -> 7,479), GSM8K 0; list data/processed/near_duplicates.json",
+ "registration_history": [
+  "2026-12-02 v0.1.1 registration; nothing run under it",
+  "2026-12-03 v0.2.0 registration (this file), before any run",
+  "2026-12-03 amendment before any run (code review; no task had started, no output existed): (1) intermediate records: held-out tracking and GRPO snapshots every 25 updates (was 32) in all four studies (was primary only), evaluated at 25..200 including the final adapter, per-update training-batch rewards exported separately from the held-out values, curve windows and resume checkpoints every 25 updates; reason: the lab's recording rule (values every <= 25 updates for every compared arm and model, training and held-out series kept apart, exports verified); (2) answer rule: number + letter tails ('2i', '2n', '5x') and '\\text{ and }'-joined answers no longer score as the number; reference solutions still score 100% against their own answers (MATH train 7,498, GSM8K train 7,473, MATH-500 500, GSM8K test 1,319); reason: false positives in rewards and evaluation; (3) judge inputs of generator samples use verified samples, as the judge definition states; (4) analysis: incomplete seeds and all-equal differences give no p-value instead of a test on a subset or p = 0; (5) secondary approach count on the common subset of problems, next to the unchanged registered measure; (6) near-duplicate check added, 16 MATH training problems dropped; reason: a reworded MATH-500 problem was in the pool; (7)-(10) lease ownership checks, infilling body cut at its first end token, resume reproducibility documented, docstring fix. Hypotheses, conditions, tests, alpha, metrics of H1-H4 and the pilot rule are unchanged. Details: docs/DESIGN.md Part 3."
+ ],
+ "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9"
 }

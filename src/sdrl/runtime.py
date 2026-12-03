@@ -15,7 +15,8 @@ top-p and remasking order; the global torch seed is set from stable_seed before 
 reproducible given its members (recorded; batches are fixed by the shard order). Token draws are float64
 (dream_compat.float64_sample_tokens). Answer-conditioned infilling (`suffixes`): the last positions of the generation
 region are set to the suffix tokens before the first denoising step (Dream's generation_tokens_hook_func), so only
-the body is masked and denoised; the body's end tokens (Dream pads with EOS) are dropped and the suffix appended.
+the body is masked and denoised; the body ends at its first end token (Dream pads with EOS; text after a mid-body
+EOS / <|im_end|> is discarded, not joined) and the suffix is appended (infill_body).
 
 Design v0.2.0 additions to the AR runtime: generator prompts with earlier samples ("different method" prompting),
 the mean next-token entropy (temperature 1) along sampled responses (`last_entropy`), the GEM token loss for
@@ -380,7 +381,7 @@ class DreamRuntime(Base):
         """Responses of length max_new decoded in `steps` steps; [{"response_ids", "finished"}] in input order.
         seeds: one per prompt; the batch seed is the first member's seed. suffixes: per prompt the token ids fixed at
         the end of the generation region (answer-conditioned infilling), or None; such a response is
-        {"response_ids": body without end/pad tokens + suffix, "body_ids", "finished": True}."""
+        {"response_ids": body up to its first end token + suffix, "body_ids", "finished": True}."""
         from . import dream_compat
         settings = {"max_new_tokens": int(max_new), "steps": int(steps), "temperature": float(temperature),
                     "top_p": top_p, "alg": alg, "alg_temp": alg_temp}
@@ -413,8 +414,8 @@ class DreamRuntime(Base):
                 gen = sequences[k, width:].tolist()
                 if suffixes is not None:
                     tail = list(suffixes[i])
-                    drop = set(self.stop_ids) | {self.fill_id, self.pad_id, self.mask_id}
-                    body = [t for t in gen[:max_new - len(tail)] if t not in drop]
+                    body = infill_body(gen[:max_new - len(tail)], self.stop_ids,
+                                       {self.fill_id, self.pad_id, self.mask_id})
                     out[i] = {"response_ids": body + tail, "body_ids": body, "finished": True}
                     continue
                 cut, finished = self.cut(gen)
@@ -422,6 +423,20 @@ class DreamRuntime(Base):
             if self.on_batch is not None:
                 self.on_batch(index[-1] + 1, len(prompts))
         return out
+
+
+def infill_body(span, stop_ids, drop_ids=()):
+    """Body tokens of an answer-conditioned infilling sample: the body region up to (not including) its first end
+    token (EOS / <|im_end|>); pad and mask tokens before it are dropped. Text after a mid-body end token is not
+    joined to the text before it (fragments would merge into one solution)."""
+    stops, drop = set(stop_ids), set(drop_ids) - set(stop_ids)
+    body = []
+    for t in span:
+        if t in stops:
+            break
+        if t not in drop:
+            body.append(t)
+    return body
 
 
 @contextmanager

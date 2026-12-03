@@ -8,8 +8,9 @@ steps = generation length, float64 token draws (origin ignores alg_temp, so its 
 sampler with different seeds: a replicate that shows the pilot's noise); AR temperature in {0.6, 1.0, 1.2} with the
 standard prompt and temperature 1.0 with the "different method" prompt (prompts.py), top-p 0.95.
 Per setting: accuracy = share of correct samples (answer rule; for infilling: verified body), approach count
-(judge.py: mean over problems with >= 2 correct solutions of the number of approach groups), distinct equation sets
-(mean over the same problems), unfinished share.
+(judge.py: mean over problems with >= 2 verified solutions of the number of approach groups), distinct equation sets
+(mean over the same problems), unfinished share. Recorded next to the gate, without deciding anything: the two
+settings' approach counts on the problems where both have >= 2 verified solutions (judge.common_subset).
 
 Selection rule: a = accuracy of AR at temperature 1.0 with the standard prompt; floor = a - 5 points. Separately for
 the 12 Dream settings and the 4 AR settings, the setting with the largest approach count among those with accuracy
@@ -79,8 +80,9 @@ def choose(stats, keys, floor):
                   "approaches": stats[best]["approaches"], "accuracy": stats[best]["accuracy"]}
 
 
-def decide(stats, cfg):
-    """First decision (standard sampling): {"reference", "floor", "diffusion", "ar_prime", "gate"}."""
+def decide(stats, cfg, counts=None):
+    """First decision (standard sampling): {"reference", "floor", "diffusion", "ar_prime", "gate"}. counts: optional
+    {setting key: {problem id: approach count}} (judge.problem_counts) for the secondary common-subset comparison."""
     ref = reference_key(cfg)
     floor = stats[ref]["accuracy"] - cfg["pilot"]["floor_points"] / 100.
     all_settings = settings(cfg)
@@ -89,20 +91,27 @@ def decide(stats, cfg):
     d, drec = choose(stats, dream_keys, floor)
     a, arec = choose(stats, ar_keys, floor)
     return {"reference": ref, "reference_accuracy": stats[ref]["accuracy"], "floor": floor,
-            "diffusion": drec, "ar_prime": arec, "gate": gate(stats, d, a)}
+            "diffusion": drec, "ar_prime": arec, "gate": gate(stats, d, a, counts)}
 
 
-def gate(stats, dream_key, ar_key):
+def gate(stats, dream_key, ar_key, counts=None):
     d, a = stats[dream_key]["approaches"], stats[ar_key]["approaches"]
     passed = d is not None and a is not None and d > a
-    return {"passed": bool(passed), "diffusion": dream_key, "ar_prime": ar_key, "diffusion_approaches": d,
-            "ar_prime_approaches": a, "difference": None if d is None or a is None else d - a}
+    out = {"passed": bool(passed), "diffusion": dream_key, "ar_prime": ar_key, "diffusion_approaches": d,
+           "ar_prime_approaches": a, "difference": None if d is None or a is None else d - a}
+    if counts is not None and dream_key in counts and ar_key in counts:
+        # secondary, recorded only (the gate above decides): both settings on the problems where each has >= 2
+        from .judge import common_subset
+        ids, (cd, ca) = common_subset([counts[dream_key], counts[ar_key]])
+        out["common_subset"] = {"problems": len(ids), "diffusion_approaches": cd, "ar_prime_approaches": ca,
+                                "difference": None if cd is None or ca is None else cd - ca}
+    return out
 
 
-def decide_infill(stats, cfg, first):
+def decide_infill(stats, cfg, first, counts=None):
     keys = [s["key"] for s in settings(cfg, infill=True)]
     k, rec = choose(stats, keys, first["floor"])
-    return {"diffusion": rec, "gate": gate(stats, k, first["ar_prime"]["chosen"])}
+    return {"diffusion": rec, "gate": gate(stats, k, first["ar_prime"]["chosen"], counts)}
 
 
 def final(first, infill=None):

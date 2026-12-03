@@ -11,7 +11,9 @@ the largest share of "same" judgments against its members when that share is abo
 group), otherwise it starts a new group. The approach count of a problem is the number of groups.
 
 Measure (H3, pilot): the approach count among the correct (verified, for generators) solutions in the first 16
-samples of a problem, averaged over the problems with at least two such solutions.
+samples of a problem, averaged over the problems with at least two such solutions. Secondary (reported next to it,
+no decision depends on it): the same count averaged over the common subset, the problems with at least two such
+solutions in every compared condition or setting (common_subset).
 
 Cache: every judgment is appended to <task dir>/judgments.jsonl as {"key", "same", "p_same"}, key = sha256 of (judge
 model, prompt version, problem, first, second); a restarted task reads it and judges only the missing pairs.
@@ -154,6 +156,23 @@ def approach_count(clusters, min_correct=2):
     """Mean approach count over problems with >= min_correct judged solutions (None when there is none)."""
     vals = [c["count"] for c in clusters.values() if sum(len(g) for g in c["groups"]) >= min_correct]
     return {"approaches": mean(vals), "problems": len(vals)}
+
+
+def problem_counts(clusters, min_correct=2):
+    """{problem id: approach count} of the problems with >= min_correct judged solutions."""
+    return {pid: c["count"] for pid, c in clusters.items() if sum(len(g) for g in c["groups"]) >= min_correct}
+
+
+def common_subset(counts):
+    """Secondary approach measure (added before any run, 2026-12-03): the problems that have >= 2 correct solutions
+    in EVERY compared condition (counts = [problem_counts(...)] of each), and each condition's mean approach count
+    over exactly those problems. The registered measure averages over each condition's own problems with >= 2
+    correct, a set that grows with accuracy; this one compares the conditions on the same problems.
+    Returns (sorted ids, [mean per condition or None when the subset is empty])."""
+    if not counts:
+        return [], []
+    ids = sorted(set.intersection(*(set(c) for c in counts)))
+    return ids, [mean([c[i] for i in ids]) if ids else None for c in counts]
 
 
 class FakeJudge:

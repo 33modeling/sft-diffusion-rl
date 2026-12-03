@@ -23,8 +23,9 @@ setting; S = student tag; c = condition A B C Cp D E (Cp = C'); s = seed)
   grpo/S/t/c/s<seed>             GRPO from that SFT checkpoint (same problems, updates and responses for every c)
   grpo/S/t/c/s<seed>/eval        GRPO checkpoint on the evaluation set: 64 samples, pass@k AUC (H4), pass@1 (H1, H2)
   grpo/S/t/c/s<seed>/eval/judge  approach count after RL (studies in judge.after_rl_studies; recorded)
-  grpo/S/t/c/s<seed>/track       the snapshots every 32 updates on the tracking subset (track.studies; exploratory)
-  grpo/S/t/c/s<seed>/track/judge approach count of those snapshots
+  grpo/S/t/c/s<seed>/track       the snapshots every 25 updates and the final adapter on the tracking subset (held-out;
+                                 every study in track.studies, all four)
+  grpo/S/t/c/s<seed>/track/judge approach count of those snapshots (track.judge_studies: primary)
 GPUs: every task needs 1 GPU except generator SFT when generator_sft.gpus = 2 (the model is then spread over both).
 A study marked "optional" (OLMo) whose student cannot be downloaded is recorded in runs/sdrl/unavailable/ and its tasks
 leave the queue (nothing else waits for them).
@@ -87,7 +88,16 @@ class Context:
         self.progress = None
         self.log = print
 
+    def check_lease(self):
+        """Raise LeaseLost when another worker took this task over (called before checkpoint and result writes)."""
+        lease = getattr(self, "lease", None)
+        if lease is not None and not lease.check():
+            raise LeaseLost(f"lease of {lease.task['id']} taken over by another worker; stopping without writing")
+
     def report(self, **info):
+        lease = getattr(self, "lease", None)
+        if lease is not None and lease.lost:     # set by the heartbeat thread: stop at the next progress report
+            raise LeaseLost(f"lease of {lease.task['id']} taken over by another worker; stopping without writing")
         if self.progress is not None:
             try:
                 write_json(self.progress, {**info, "time": time.time()})
@@ -270,8 +280,23 @@ def condition_runs(cfg, ctx=None):
 
 
 def snapshot_steps(cfg):
+    """Updates after which GRPO saves a snapshot adapter (the last update's adapter is adapter.pt)."""
     every = int(cfg["track"]["every"])
     return [u for u in range(every, int(cfg["grpo"]["updates"]), every)]
+
+
+def track_steps(cfg):
+    """Updates at which the held-out tracking evaluation is measured: every snapshot and the final adapter."""
+    return snapshot_steps(cfg) + [int(cfg["grpo"]["updates"])]
+
+
+def tracked(cfg, study_name):
+    return study_name in cfg["track"]["studies"]
+
+
+def track_judged(cfg, study_name):
+    """Studies whose tracking samples also get the approach judge (track.judge_studies; default: all tracked)."""
+    return tracked(cfg, study_name) and study_name in cfg["track"].get("judge_studies", cfg["track"]["studies"])
 
 
 def pilot_state(ctx):
@@ -411,14 +436,15 @@ def build_queue(ctx):
             out.append(task(f"{rid}/eval/judge", "judge", "judge", deps=[f"{rid}/eval"],
                             hours=judge_hours(cfg, jprob * jpairs), on="eval", of=f"{rid}/eval", phase="grpo",
                             **{**common, "models": [J["model"]]}))
-        if st["name"] in T["studies"]:
-            snaps = len(snapshot_steps(cfg))
+        if tracked(cfg, st["name"]):
+            snaps = len(track_steps(cfg))
             tprob = len(track_ids(ctx, eval_set))
             out.append(task(f"{rid}/track", "track", "track", deps=[rid], hours=per_resp * tprob * T["samples"] * snaps,
                             phase="track", **{**common, "models": [student, E["embedding_model"]]}))
-            out.append(task(f"{rid}/track/judge", "track", "judge", deps=[f"{rid}/track"],
-                            hours=judge_hours(cfg, snaps * tprob * jpairs), on="track", of=f"{rid}/track",
-                            phase="track", **{**common, "models": [J["model"]]}))
+            if track_judged(cfg, st["name"]):
+                out.append(task(f"{rid}/track/judge", "track", "judge", deps=[f"{rid}/track"],
+                                hours=judge_hours(cfg, snaps * tprob * jpairs), on="track", of=f"{rid}/track",
+                                phase="track", **{**common, "models": [J["model"]]}))
     return out
 
 
@@ -442,6 +468,11 @@ from .models import ModelWait  # noqa: E402
 
 class LowDisk(RuntimeError):
     """Not a task failure: the worker waits for space instead of recording a failure."""
+
+
+class LeaseLost(RuntimeError):
+    """Not a task failure: another worker took the task over (this worker stalled past the stale time); this worker
+    stops the task without writing checkpoints or results and moves on."""
 
 
 def family(t):
@@ -590,6 +621,12 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
             log(f"WAIT  {error}; retrying in {poll:.0f} s (not counted as a failure)")
             time.sleep(poll)
             continue
+        except LeaseLost as error:
+            log(f"LOST  {t['id']}: {error} (not counted as a failure)")
+            skip.add((t["pair"], t["id"]))
+            ctx._runtime.clear()
+            ctx._gc()
+            continue
         except ModelWait as error:
             # another node is downloading this model, or the download failed for now: run other work meanwhile
             log(f"WAIT  {t['id']}: {error} (not counted as a failure; other tasks first)")
@@ -615,6 +652,7 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
         finally:
             if lease is not None:
                 lease.release()
+            ctx.lease = None
         streak = 0
         failed_families.clear()
         avoid.discard(family(t))
@@ -698,9 +736,7 @@ def execute(ctx, t):
                 raise NotReady(f"{p['student']} could not be downloaded; study {p['study']} recorded as unavailable "
                                f"and left out of the queue ({error})") from error
         raise
-    lease = getattr(ctx, "lease", None)
-    if lease is not None and lease.lost:
-        raise RuntimeError(f"{t['id']}: lease taken over by another worker during the run; results not written")
+    ctx.check_lease()     # LeaseLost: taken over during the run, results not written
     write_json(out / "COMPLETE.json", {**result, "task": t["id"], "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
     return result
 
@@ -711,12 +747,19 @@ def run_data(ctx, t, out):
     digest = sha256_file(ctx.root / cfg["paths"]["data"])
     if digest != manifest["processed_sha256"]:
         raise ValueError(f"processed.json sha256 {digest} differs from the manifest {manifest['processed_sha256']}")
+    from .data import near_duplicates
+    committed = ctx.dataset.near_dups
+    fresh = near_duplicates(ctx.dataset.processed, (committed or {}).get("rule"))
+    if committed is None or fresh["dropped"] != committed["dropped"]:
+        raise ValueError("data/processed/near_duplicates.json is missing or differs from a fresh computation; run "
+                         "python -m sdrl data near-duplicates and commit the result")
     ids, info = ctx.pool(t["params"]["task"])
     eval_set = cfg["tasks"][t["params"]["task"]]["eval_set"]
     write_json(out / "pool.json", {"ids": ids, **info})
     return {**info, "processed_sha256": digest, "eval_set": eval_set,
             "eval_items": len(ctx.dataset.eval_set(eval_set, cfg["eval"].get("limit"))),
-            "overlap_rule": "normalized question text (lowercase, punctuation to spaces) equal to any evaluation question"}
+            "overlap_rule": "normalized question text (lowercase, punctuation to spaces) equal to any evaluation question",
+            "near_duplicate_rule": fresh["rule"], "near_duplicate_counts": fresh["counts"]}
 
 
 def generator_runtime(ctx, g, tn):
@@ -764,10 +807,10 @@ def run_gen_sft(ctx, t, out):
             "model": cfg["generators"][p["generator"]]["model"], "seed": stable_seed("generator-sft", p["task"]),
             "adapter_seed": stable_seed("generator", p["generator"], p["task"], "adapter"), "lr": S["lr"],
             "clip": S["clip"], "micro_batch": S["micro_batch"], "gen_length": length, "lora": S["lora"],
-            "checkpoint_every": cfg["runtime"].get("checkpoint_every", 32),
+            "checkpoint_every": cfg["runtime"].get("checkpoint_every", 25),
             "data": {"file": str(out / "sft-data.jsonl"), "sha256": sha256_file(out / "sft-data.jsonl")},
             "steps": steps}
-    result = SFTRun(rt, plan, out / "run", report=ctx.report).run()
+    result = SFTRun(rt, plan, out / "run", report=ctx.report, guard=ctx.check_lease).run()
     return {**result, "examples": len(rows), "dropped_longer_than_generation_length": dropped,
             "generator": p["generator"], "model": plan["model"], "lr": S["lr"], "lr_rule": "fixed value, same for both generators"}
 
@@ -872,11 +915,13 @@ def make_judge(ctx):
     return LLMJudge(judge_runtime(ctx), max_solution_tokens=J["max_solution_tokens"], micro_batch=J["micro_batch"])
 
 
-def judge_inputs(ctx, rows, ids, question, *, samples, key="id", text="text"):
-    """[{"id", "problem", "texts"}]: the correct solutions in the first `samples` samples of each problem in ids."""
+def judge_inputs(ctx, rows, ids, question, *, samples, key="id", text="text", field="correct"):
+    """[{"id", "problem", "texts"}]: the solutions with `field` set in the first `samples` samples of each problem in
+    ids. field "verified" for generator samples (pilot: correct, finished and in the task's format, judge.py), "correct"
+    for student evaluations."""
     by = {}
     for r in rows:
-        if r["j"] < samples and r["correct"]:
+        if r["j"] < samples and r[field]:
             by.setdefault(r[key], []).append(r)
     return [{"id": i, "problem": question(i), "texts": [r[text] for r in sorted(by.get(i, []), key=lambda r: r["j"])]}
             for i in ids]
@@ -896,21 +941,22 @@ def run_judge(ctx, t, out):
         rows = []
         for kk in range(len(pilot_shards(ctx))):
             rows += read_rows(ctx.runs / PAIR / f"pilot/gen/{p['key']}/shard{kk:02d}" / "samples.jsonl.gz")
-        sets = {"pilot": (rows, pilot_ids(ctx), lambda i: ctx.dataset.problem(i)["question"], "pid")}
+        sets = {"pilot": (rows, pilot_ids(ctx), lambda i: ctx.dataset.problem(i)["question"], "pid", "verified")}
     else:
         set_name = cfg["tasks"][p["task"]]["eval_set"]
         items = {r["id"]: r for r in ctx.dataset.eval_set(set_name, cfg["eval"].get("limit"))}
         question = lambda i: items[i]["question"]   # noqa: E731
         base = ctx.runs / PAIR / p["of"]
         if p["on"] == "eval":
-            sets = {"final": (read_rows(base / "eval.rows.jsonl.gz"), judge_ids(ctx, set_name), question, "id")}
+            sets = {"final": (read_rows(base / "eval.rows.jsonl.gz"), judge_ids(ctx, set_name), question, "id",
+                              "correct")}
         else:
             done = ctx.complete(p["of"])
-            sets = {f"u{s['step']}": (read_rows(base / s["rows"]), track_ids(ctx, set_name), question, "id")
+            sets = {f"u{s['step']}": (read_rows(base / s["rows"]), track_ids(ctx, set_name), question, "id", "correct")
                     for s in done["snapshots"]}
     result, clusters = {}, {}
-    for name, (rows, ids, question, key) in sets.items():
-        inputs = judge_inputs(ctx, rows, ids, question, samples=J["samples"], key=key)
+    for name, (rows, ids, question, key, field) in sets.items():
+        inputs = judge_inputs(ctx, rows, ids, question, samples=J["samples"], key=key, field=field)
         c = cluster_problems(inputs, judge, model=model, cache=cache, report=ctx.report)
         clusters[name] = c
         result[name] = {**approach_count(c, J["min_correct"]),
@@ -970,7 +1016,7 @@ def pilot_stats(ctx, keys):
         judged = ctx.complete(f"pilot/judge/{key}")
         by = {}
         for r in rows:
-            if r["correct"] and r["j"] < J["samples"]:
+            if r["verified"] and r["j"] < J["samples"]:   # the solutions the judge counted (judge_inputs, verified)
                 by.setdefault(r["pid"], []).append(r["text"])
         eq = [distinct_equation_sets(v) for v in by.values() if len(v) >= J["min_correct"]]
         stats[key] = {"accuracy": mean([r["correct"] for r in rows]), "verified": mean([r["verified"] for r in rows]),
@@ -978,6 +1024,17 @@ def pilot_stats(ctx, keys):
                       "approaches": judged["approaches"], "problems_with_2_correct": judged["problems"],
                       "equation_sets": mean(eq)}
     return stats
+
+
+def pilot_counts(ctx, keys):
+    """{key: {problem id: approach count}} of the pilot judges (problems with >= judge.min_correct verified)."""
+    from .judge import problem_counts
+    out = {}
+    for key in keys:
+        path = ctx.runs / PAIR / f"pilot/judge/{key}" / "clusters.json"
+        if path.exists():
+            out[key] = problem_counts(read_json(path).get("pilot", {}), ctx.cfg["judge"]["min_correct"])
+    return out
 
 
 def write_decision(ctx, record):
@@ -990,7 +1047,7 @@ def run_pilot_decide(ctx, t, out):
     from . import pilot
     keys = [s["key"] for s in pilot.settings(ctx.cfg)]
     stats = pilot_stats(ctx, keys)
-    decision = pilot.decide(stats, ctx.cfg)
+    decision = pilot.decide(stats, ctx.cfg, pilot_counts(ctx, keys))
     record = {"stage": "first", "problems": len(pilot_ids(ctx)), "samples": ctx.cfg["pilot"]["samples"],
               "stats": stats, "decision": decision}
     path = write_decision(ctx, record)
@@ -1007,7 +1064,8 @@ def run_pilot_final(ctx, t, out):
         if missing:
             raise NotReady(f"the gate failed: waiting for the infilling pilot ({len(missing)} settings left)")
         infill_stats = pilot_stats(ctx, keys)
-        infill = pilot.decide_infill({**first["stats"], **infill_stats}, ctx.cfg, first["decision"])
+        counts = pilot_counts(ctx, keys + [first["decision"]["ar_prime"]["chosen"]])
+        infill = pilot.decide_infill({**first["stats"], **infill_stats}, ctx.cfg, first["decision"], counts)
     record = {"stage": "final", "problems": first["problems"], "samples": first["samples"], "stats": first["stats"],
               "decision": first["decision"], "infill_stats": infill_stats, "infill": infill,
               "final": pilot.final(first["decision"], infill)}
@@ -1156,7 +1214,7 @@ def build_sft_plan(ctx, t, out, rt):
     plan = {"kind": "sft", "objective": "gem" if cond == "E" else "ce", "model": p["student"], "condition": cond,
             "seed": p["seed"], "adapter_seed": stable_seed(p["seed"], "student-adapter"), "lr": S["lr"],
             "clip": S["clip"], "micro_batch": S["micro_batch"], "tokens_per_update": S["tokens_per_update"],
-            "lora": S["lora"], "checkpoint_every": cfg["runtime"].get("checkpoint_every", 32),
+            "lora": S["lora"], "checkpoint_every": cfg["runtime"].get("checkpoint_every", 25),
             "data": {"file": str(out / "sft-data.jsonl"), "sha256": sha256_file(out / "sft-data.jsonl")},
             "matched": matched, "checkpoint_rule": "last checkpoint after the fixed number of updates", "steps": steps}
     if cond == "E":
@@ -1169,7 +1227,7 @@ def run_sft(ctx, t, out):
     p = t["params"]
     rt = student_runtime(ctx, p["student"], p["task"], p["seed"])
     plan, rows = build_sft_plan(ctx, t, out, rt)
-    result = SFTRun(rt, plan, out / "run", report=ctx.report).run()
+    result = SFTRun(rt, plan, out / "run", report=ctx.report, guard=ctx.check_lease).run()
     return {**result, "condition": p["condition"], "objective": plan["objective"], "examples_per_epoch": len(rows),
             "matched": plan["matched"], "target_tokens": sum(len(rows[i]["target_ids"]) for s in plan["steps"] for i in s)}
 
@@ -1188,17 +1246,20 @@ def run_grpo(ctx, t, out):
     for u in range(R["updates"]):
         chosen = [order[(u * per + j) % len(order)] for j in range(per)]
         steps.append({"problems": chosen, "cycle": (u * per) // len(order)})
-    tracked = p["study"] in cfg["track"]["studies"]
+    track = tracked(cfg, p["study"])
     plan = {"kind": "grpo", "model": p["student"], "condition": p["condition"], "seed": p["seed"],
             "start": {"task": p["start"], "adapter": start["adapter"], "sha256": start["adapter_sha256"]},
             "lr": R["lr"], "clip": R["clip"], "group": R["group"], "temperature": R["temperature"],
             "top_p": R["top_p"], "max_new": cfg["tasks"][p["task"]]["student_length"], "clip_eps": R["clip_eps"],
             "kl_beta": R["kl_beta"], "minibatches": R["minibatches"], "sample_batch": R["sample_batch"],
             "logprob_batch": R["logprob_batch"], "curve_every": R["curve_every"],
-            "snapshot_every": cfg["track"]["every"] if tracked else 0,
-            "checkpoint_every": cfg["runtime"].get("checkpoint_every", 32), "steps": steps}
+            "snapshot_every": cfg["track"]["every"] if track else 0,
+            # resume points on the snapshot steps: a restarted run continues from the last snapshot's state
+            "checkpoint_every": cfg["track"]["every"] if track else cfg["runtime"].get("checkpoint_every", 25),
+            "steps": steps}
     problems = {pid: ctx.dataset.problem(pid) for pid in ids}
-    result = GRPORun(rt, plan, out / "run", problems=problems, score=score, report=ctx.report).run()
+    result = GRPORun(rt, plan, out / "run", problems=problems, score=score, report=ctx.report,
+                     guard=ctx.check_lease).run()
     return {**result, "condition": p["condition"]}
 
 
@@ -1238,7 +1299,9 @@ def run_eval(ctx, t, out):
 
 
 def run_track(ctx, t, out):
-    """Exploratory: every snapshot of a GRPO run (every track.every updates) on the tracking subset."""
+    """Held-out tracking: every snapshot of a GRPO run (every track.every updates) and its final adapter, on the
+    tracking subset (first track.problems judge-subset problems, track.samples samples, evaluation sampler and seeds).
+    These are fixed held-out evaluations, kept apart from the training-batch rewards of the GRPO summary."""
     from .measure import evaluate
     from .train import load_adapter
     p, cfg = t["params"], ctx.cfg
@@ -1249,7 +1312,9 @@ def run_track(ctx, t, out):
     problems = eval_problems(ctx, set_name, track_ids(ctx, set_name))
     S = cfg["selection"]
     snaps = []
-    for snap in done.get("snapshots", []):
+    points = list(done.get("snapshots", [])) + [{"step": done["updates"], "adapter": done["adapter"],
+                                                  "sha256": done["adapter_sha256"], "final": True}]
+    for snap in points:
         name = f"u{snap['step']}"
         if not (out / f"{name}.json").exists():
             load_adapter(snap["adapter"], rt, sha256=snap["sha256"])
@@ -1260,6 +1325,7 @@ def run_track(ctx, t, out):
                      meta={"snapshot": snap["step"]}, rows_name=f"{name}.rows.jsonl.gz", summary_name=f"{name}.json")
         s = read_json(out / f"{name}.json")
         snaps.append({"step": snap["step"], "rows": f"{name}.rows.jsonl.gz", "pass@1": s["pass@1"],
-                      "pass@k": s["pass@k"], "diversity": s["diversity"], "entropy": s.get("entropy")})
+                      "pass@k": s["pass@k"], "diversity": s["diversity"], "entropy": s.get("entropy"),
+                      "adapter_sha256": snap["sha256"], "final": bool(snap.get("final"))})
     return {"study": p["study"], "condition": p["condition"], "seed": p["seed"], "phase": "track",
-            "problems": len(problems), "snapshots": snaps}
+            "problems": len(problems), "samples": T["samples"], "set": set_name, "snapshots": snaps}

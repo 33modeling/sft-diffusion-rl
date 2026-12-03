@@ -5,7 +5,8 @@ infilling pilot (it passes), the main generation from three sources, the three-w
 (E with the GEM loss), GRPO with snapshots, evaluation (16 / 64-style samples, AUC), tracking, judge calibration,
 analysis, report and status. Random tiny models never answer correctly, so the generation step is wrapped: after the
 real sampling, some rows are replaced with correct solutions whose equation sets differ (or, for Dream in the
-standard pilot, are all the same), which drives the gate and lets selection and the conditions be exercised."""
+standard pilot, are all the same; for the infilling pilot every sample, each with its own approach), which drives
+the gate and lets selection and the conditions be exercised."""
 import json
 
 import pytest
@@ -48,12 +49,14 @@ def finished(tiny, tmp_path_factory):
         name = kw["generator"]
         for r in rows:
             p = next(x for x in problems if x["id"] == r["pid"])
-            if r["j"] % 2:
+            infill = "infill" in name
+            if r["j"] % 2 and not infill:
                 continue
             if name == "ar" and int(p["id"].split(":")[-1]) % 3 == 0:
                 continue                           # plain AR: no correct sample on these problems
-            same = name.startswith("pilot:dream-") and "infill" not in name
-            r["text"] = correct_variants(p, 0 if same else r["j"] // 2)
+            same = name.startswith("pilot:dream-") and not infill
+            # infilling: every sample correct with its own approach (4 > AR's 2: the infilling gate passes)
+            r["text"] = correct_variants(p, 0 if same else (r["j"] if infill else r["j"] // 2))
             r["finished"] = True
             r["correct"] = score(r["text"], p["gold"])["correct"]
             r["verified"] = int(verified(r["text"], p["gold"], kw["task"]))
@@ -131,10 +134,10 @@ def test_eval_judge_track_and_calibration(finished):
             assert (c["pass@k_auc"] is not None) == (t["params"]["phase"] == "grpo")
         if t["kind"] == "grpo":
             assert [s["step"] for s in c["snapshots"]] == [1, 2]
-        if t["kind"] == "track":
-            assert [s["step"] for s in c["snapshots"]] == [1, 2]
+        if t["kind"] == "track":   # every snapshot and the final adapter
+            assert [s["step"] for s in c["snapshots"]] == [1, 2, 3] and c["snapshots"][-1]["final"]
     j = ctx.complete(next(t["id"] for t in tasks if t["id"].endswith("/track/judge")))
-    assert set(j["sets"]) == {"u1", "u2"}
+    assert set(j["sets"]) == {"u1", "u2", "u3"}
     cal = ctx.complete("judge/calibration")
     assert cal["available"] and cal["problems"] == 2 and cal["exact_count_agreement"] == 0.5
 
@@ -151,9 +154,39 @@ def test_analysis_report_and_status(finished):
     assert r["exploratory"]["tracking"] and result["pilot"]["final"]["diffusion_mode"] == "infill"
     text = report_text(result)
     for part in ("== pilot decision", "== intersection", "H1 pass@1 GRPO B-D", "H2 pass@1 GRPO B-C'",
-                 "H3 SFT approaches", "H4 AUC", "sec. pass@1 GRPO B > E", "exploratory: every 32", "judge calibration"):
+                 "H3 SFT approaches", "H3 sec. SFT approaches_common", "H4 AUC", "sec. pass@1 GRPO B > E",
+                 "exploratory: every 1 RL updates", "judge calibration", "== intermediate records", "check: ok"):
         assert part in text, part
     screen = format_status(status(ctx, Leases(ctx.runs)), gpus=[], host="here", width=140)
     assert "not finished 0 of" in screen and "screen counts disagree" not in screen
     assert "generator pilot and approach judge" in screen and "main study uses: Dream" in screen
     assert "judge calibration" in screen
+
+
+def test_intermediate_records_exported(finished):
+    """Every arm and seed of the study has the training-batch reward of every GRPO update and, as a separate series,
+    the held-out tracking values at every track step (smoke: every update) up to the last; the exported jsonl holds
+    both series and nothing marked "not measured"."""
+    from sdrl.analysis import HELDOUT_SERIES, TRAIN_SERIES, check_intermediate, write_analysis
+    from sdrl.util import read_jsonl
+    ctx, *_ = finished
+    path, result = write_analysis(ctx)
+    recs = result["intermediate"]
+    cfg = ctx.cfg
+    updates = cfg["grpo"]["updates"]
+    st = cfg["studies"][0]
+    assert {(r["condition"], r["seed"]) for r in recs} == {(c.replace("Cp", "C′"), s) for c in cfg["conditions"]
+                                                          for s in st["seeds"]}
+    for r in recs:
+        assert r["grpo"] == "complete"
+        assert [q["update"] for q in r[TRAIN_SERIES]["points"]] == list(range(1, updates + 1))
+        assert [q["update"] for q in r[HELDOUT_SERIES]["points"]] == [1, 2, 3] and not r[HELDOUT_SERIES]["missing"]
+        assert all(0 <= q["reward_mean"] <= 1 for q in r[TRAIN_SERIES]["points"])
+        assert "protocol" in r[HELDOUT_SERIES] and r[HELDOUT_SERIES]["protocol"] != r[TRAIN_SERIES]["protocol"]
+    assert check_intermediate(recs, cfg) == [] and result["intermediate_check"] == []
+    rows = read_jsonl(path.with_name("intermediate.jsonl"))
+    assert {r["series"] for r in rows} == {TRAIN_SERIES, HELDOUT_SERIES}
+    assert all(r["status"] == "measured" for r in rows)
+    assert len(rows) == len(recs) * (updates + 3)
+    held = [r for r in rows if r["series"] == HELDOUT_SERIES]
+    assert all("pass@1" in r and "reward_mean" not in r for r in held)

@@ -60,10 +60,13 @@ def test_queue_shape(ctx):
     assert by["gen/ar/gsm8k/g1/shard000"]["deps"] == ["gen-sft/ar/gsm8k"]
     sel = by["select/math/g1"]["deps"]
     assert {d.split("/")[1] for d in sel} == {"diffusion", "ar", "ar-div"}
-    # judge after every SFT eval; after GRPO and tracking only for the primary study
+    # judge after every SFT eval; after GRPO and on the tracking samples only for the primary study; tracking itself
+    # (held-out every 25 updates) in every study
     assert "sft/olmo-2-0425-1b/gsm8k/B/s11/eval/judge" in by and "grpo/qwen2.5-1.5b/math/B/s11/eval/judge" in by
     assert "grpo/qwen3-1.7b-base/math/B/s11/eval/judge" not in by
-    assert "grpo/qwen2.5-1.5b/math/E/s88/track" in by and "grpo/qwen2.5-1.5b/gsm8k/E/s11/track" not in by
+    assert "grpo/qwen2.5-1.5b/math/E/s88/track" in by and "grpo/qwen2.5-1.5b/gsm8k/E/s11/track" in by
+    assert "grpo/olmo-2-0425-1b/gsm8k/A/s55/track" in by and "grpo/qwen3-1.7b-base/math/Cp/s33/track" in by
+    assert "grpo/qwen2.5-1.5b/math/E/s88/track/judge" in by and "grpo/qwen2.5-1.5b/gsm8k/E/s11/track/judge" not in by
     assert "judge/calibration" in by
     r = dry_run(ctx)
     assert r["total_gpu_hours"] > 0 and {"pilot", "judge", "generate", "track"} <= set(r["blocks"])

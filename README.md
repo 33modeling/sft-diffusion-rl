@@ -24,8 +24,10 @@ gets the same GRPO. Primary family (Holm): H1 B > D, H2 B > C' (pass@1 after GRP
 B > E, B > A. H3: approach count before RL, B > C' and B > A (both must reject). H4: pass@k AUC (k = 1..64) after
 GRPO, B >= A - 1 point. Studies: Qwen2.5-1.5B on MATH levels 1-5 / MATH-500 (primary, 8 seeds); Qwen2.5-1.5B on
 GSM8K, Qwen3-1.7B-Base on MATH, OLMo-2-0425-1B on GSM8K (replications, 5 seeds; OLMo is skipped and recorded if it
-cannot be downloaded). Exploratory: approach count and pass@k every 32 GRPO updates, pre-RL entropy, held-out loss and
-mixed-reward fraction.
+cannot be downloaded). Intermediate records in every study, condition and seed: the training-batch reward of every
+GRPO update, and separately held-out pass@1 / pass@16 every 25 updates (25 ... 200) on 100 evaluation problems x 16
+samples (approach count of those samples in the primary study). Exploratory: those curves, pre-RL entropy, held-out
+loss and mixed-reward fraction.
 
 ## Commands (repository root, on each of the 4 H100 nodes)
 
@@ -52,7 +54,11 @@ clears the failure records, so STOPPED tasks run again.
 - The report: `$WORK/logs/report-<host>-<time>.txt` (status, pilot decision with every setting, intersection
   difficulty, judge calibration, H1–H4 with Holm and MDE, secondary tests, auxiliary diversity, exploratory tracking
   and predictors, per-seed values, generator statistics, reward curves, measured GPU hours, failures);
-  `runs/analysis/analysis.json` holds the same numbers.
+  `runs/analysis/analysis.json` holds the same numbers; `runs/analysis/intermediate.jsonl` holds the intermediate
+  records, one line per run, series (`training_batch_reward` | `heldout_eval`) and update, unmeasured points marked
+  `"status": "not measured"`; the report's "intermediate records" section shows the check (`check: ok`).
+- Checkpoints: GRPO snapshot adapters every 25 updates (`runs/sdrl/grpo/.../run/snapshots/u25.pt ... u175.pt`) and the
+  final adapter (`adapter.pt`) are kept for every run (about 260 GB in all, LoRA r64 in float32).
 
 ## Planned GPU-hours (estimates, not measurements)
 
@@ -67,24 +73,42 @@ measured/planned ratios as tasks finish.
 | Stage | Tasks | GPU-hours (planned) |
 |---|---:|---:|
 | Generator fine-tuning (Dream, Qwen-7B; GSM8K, MATH) | 4 | 2 |
-| Pilot sampling, Dream (12 settings x 200 x 16, MATH) | 48 | 150 |
-| Pilot sampling, AR (4 settings) | 16 | 1 |
+| Pilot sampling, Dream (12 settings x 200 x 16, MATH) | 96 | 150 |
+| Pilot sampling, AR (4 settings) | 32 | 1 |
 | Pilot judge (16 settings), decision | 18 | 4 |
-| Generation, Dream (MATH 7,495 + GSM8K 7,473 problems x 16) | 469 | 599 |
-| Generation, AR T=1.0 and AR' (same problems) | 938 | 43 |
+| Generation, Dream (MATH 7,479 + GSM8K 7,473 problems x 16) | 936 | 598 |
+| Generation, AR T=1.0 and AR' (same problems) | 1,872 | 43 |
 | Selection | 2 | 0.2 |
 | Student SFT (4 studies x 6 conditions x 8/5/5/5 seeds) | 138 | 53 |
 | Evaluation before GRPO (16 samples) | 138 | 22 |
 | GRPO (200 updates x 128 responses) | 138 | 214 |
 | Evaluation after GRPO (64 samples) | 138 | 86 |
 | Judge: SFT evals, primary GRPO evals, calibration | 187 | 46 |
-| Tracking every 32 updates (primary: 48 runs x 6 snapshots) + its judge | 96 | 33 |
-| **Total** | 3,800 | **≈ 1,255** |
+| Tracking every 25 updates (all studies: 138 runs x 8 points) + its judge (primary: 48 runs) | 186 | 57 |
+| **Total** | 3,887 | **≈ 1,278** |
 | Only if the gate fails: infilling pilot (12 Dream settings) + judge | 60 | +153 |
 
+Tracking arithmetic (2026-12-03 change, before any run; `estimates_hours` unchanged). Evaluation cost per response is
+`eval_per_1000_responses` (MATH-500 0.02 GPU-h, GSM8K 0.008 GPU-h per 1,000 responses for a 1.5B student) times the
+student-size factor (size / 1.5B); a run is tracked at 8 points (u25 ... u175 and the final adapter) on 100 problems x
+16 samples = 12,800 responses:
+
+| Study | Runs | GPU-h per run | GPU-h |
+|---|---:|---:|---:|
+| primary, Qwen2.5-1.5B, MATH-500 | 48 | 0.02 x 1.00 x 12.8 = 0.256 | 12.3 |
+| rep-qwen3, Qwen3-1.7B-Base, MATH-500 | 30 | 0.02 x 1.13 x 12.8 = 0.290 | 8.7 |
+| rep-gsm8k, Qwen2.5-1.5B, GSM8K | 30 | 0.008 x 1.00 x 12.8 = 0.102 | 3.1 |
+| rep-olmo, OLMo-2-0425-1B, GSM8K | 30 | 0.008 x 0.67 x 12.8 = 0.068 | 2.0 |
+| judge of the tracking samples, primary only | 48 | 0.05 load + 0.025 x (8 x 100 x 30 pairs) / 1,000 = 0.65 | 31.2 |
+| **tracking total** | | | **57.3** |
+
+Before the change (every 32 updates, primary only: 6 snapshots, 48 runs): 9.2 + 24.0 = 33.2 GPU-h. Tracking adds
+24.1 GPU-h; the 16 near-duplicate MATH problems dropped from the pool remove 1.1 GPU-h (generation, SFT); total
+1,254.6 -> 1,277.5 GPU-h (`python -m sdrl queue dry-run`).
+
 This is about twice the design's "about 650" (an estimate made before these counts): Dream generation over the
-full MATH pool (levels 1-5, 7,495 problems; 468 GPU-h) and the Dream pilot (150 GPU-h) dominate, then GRPO on MATH at
-1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 160 GPUs keep that chain the limit (1,255 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them. The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
+full MATH pool (levels 1-5, 7,479 problems; about 468 GPU-h) and the Dream pilot (150 GPU-h) dominate, then GRPO on MATH at
+1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 165 GPUs keep that chain the limit (1,278 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them. The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
 pool (`tasks.math.pool_size`) would cut the largest item; it is not set because the design does not state one.
 
 ## Layout

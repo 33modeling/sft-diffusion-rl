@@ -75,8 +75,9 @@ Pilot (`pilot.py`, tasks `pilot/*`):
   problem is drawn after samples 0..j-1; its user message is the standard one plus the last 3 earlier samples of that
   problem (all of them, correct or not, so the gold answer never selects them) and the instruction to use a different
   method (`prompts.py`). Sample 0 gets the standard message. Window 3 keeps prompt + 3 x 512 + 512 tokens in 4,096.
-- Accuracy = share of correct samples (answer rule). Approach count as H3 (judge on correct samples, problems with
-  >= 2 correct). Distinct equation sets recorded (same problems).
+- Accuracy = share of correct samples (answer rule). Approach count as H3, on the verified samples (correct, finished,
+  in the task's format; judge.py), problems with >= 2 verified. Distinct equation sets recorded (same problems).
+  Recorded next to the gate (no decision): both settings' approach counts on the problems where both have >= 2.
 - Rule: floor = acc(AR T=1.0) - 5 points; per generator the setting with the most approaches among settings at or
   above the floor; ties: higher accuracy, then grid order; if none reaches the floor, the most accurate (recorded).
 - Gate: passed if approaches(chosen Dream) > approaches(AR'); equal counts fail. Written to runs/sdrl/pilot/decision.json
@@ -84,7 +85,8 @@ Pilot (`pilot.py`, tasks `pilot/*`):
 - Gate failed: the 12 Dream settings again with answer-conditioned infilling (`pilot/gen/dream-infill-*`): the last
   positions of the generation region are fixed to "\n\nTherefore, the final answer is $\boxed{<gold>}$." (MATH) or
   "\n#### <gold>" (GSM8K) plus the end token before the first denoising step (Dream's generation_tokens_hook_func); only
-  the body is masked. End/pad tokens inside the body are dropped. A sample is correct (= verified) when its body alone
+  the body is masked. The body ends at its first end token (EOS / <|im_end|>); text after it is discarded, not joined
+  (runtime.infill_body); pad and mask tokens before it are dropped. A sample is correct (= verified) when its body alone
   reaches the gold answer (`scoring.verified_body`: the answer rule on the body, else its last math span or number; a
   wrong answer line in the body fails). Same rule and gate (floor and AR' unchanged). Main study: gate passed -> Dream
   at its choice; else infilling passed -> Dream with infilling at the infilling choice (both tasks); else Dream at the
@@ -130,14 +132,20 @@ Evaluation and exploratory measures:
   embedding distance) on the first 16 samples in both phases.
 - Token entropy: mean next-token entropy (temperature 1) along the sampled evaluation responses. Held-out loss: mean
   token cross-entropy of the evaluation set's reference solutions (processed.json now keeps them; they are never shown
-  to a model). Mixed-reward fraction: share of GRPO groups with both rewards in the first 32 updates.
-- Tracking (primary study): GRPO saves the adapter every 32 updates (u32 ... u192); `grpo/.../track` evaluates each on
-  the first 100 judge-subset problems with 16 samples, `track/judge` counts approaches. Reported with the reward and
-  identical-group curves; Spearman correlations of the pre-RL quantities with pass@1 after RL. No tests.
+  to a model). Mixed-reward fraction: share of GRPO groups with both rewards in the first 25 updates.
+- Tracking (all four studies, every condition and seed): GRPO saves the adapter every 25 updates (u25 ... u175; the
+  adapter after update 200 is adapter.pt) and its resume checkpoint on the same updates; `grpo/.../track` evaluates
+  u25 ... u175 and the final adapter (8 points: 25, 50, ..., 200) on the first 100 judge-subset problems of the
+  study's evaluation set with 16 samples (T 0.6, evaluation seeds); `track/judge` counts approaches for the primary
+  study only. Two separate series are exported per run (runs/analysis/intermediate.jsonl, analysis.json
+  "intermediate"): the training-batch reward of every update (mean 0/1 reward of the update's 16 x 8 rollouts on
+  training problems) and the held-out tracking values (pass@1, pass@16) at the 8 points; missing points are listed as
+  "not measured", never filled. `analysis.check_intermediate` verifies every arm, study and seed. Spearman
+  correlations of the pre-RL quantities with pass@1 after RL. No tests.
 
-Data: MATH training pool levels 1-5 (7,495 problems; one problem also in MATH-500 dropped), GSM8K 7,473. The
-processed file was rebuilt from the same pinned sources to keep the evaluation references (sha256 806fac6e...);
-training items are unchanged.
+Data: MATH training pool levels 1-5 (7,479 problems: 7,496 candidates, one equal to a MATH-500 question after
+normalization dropped, 16 near-duplicates dropped, see below), GSM8K 7,473. The processed file was rebuilt from the
+same pinned sources to keep the evaluation references (sha256 806fac6e...); training items are unchanged.
 
 Unchanged from v0.1.1 (see the code): generator fine-tuning (LoRA r64, 3 epochs, lr 1e-4, same updates for both),
 selection (word 3-gram Jaccard greedy max-min, k 4), student SFT (LoRA r64, lr 1e-4, 2 epochs for A and B, 16,384
@@ -145,3 +153,60 @@ target tokens per update), GRPO (200 updates x 16 problems x group 8, KL-free, e
 students and generators, generation lengths 256 (GSM8K) / 512 (MATH).
 
 Planning GPU-hours: `estimates_hours` in configs/main.json (FLOP-based estimates, not measurements); see README.
+
+## Part 3: changes before any run (2026-12-03, code review; no task had started)
+
+Recorded in configs/prereg.json "registration_history". Each change is in the code and covered by a test.
+
+1. Intermediate records (the lab's recording rule: values every <= 25 updates for every compared arm and model,
+   training-batch rewards and held-out evaluations kept apart, exports checked). Design v0.2.0 said "every 32 RL
+   updates" for the primary study; now: snapshots and held-out tracking every 25 updates (25 ... 200) in all four
+   studies (track.studies), `grpo.curve_every` 25, GRPO resume checkpoints on the same updates
+   (`runtime.checkpoint_every` 25), per-update training-batch rewards in the GRPO summary ("train_rewards"), the two
+   series exported separately (analysis.intermediate / intermediate.jsonl) and checked (analysis.check_intermediate,
+   tests/test_fixes_20261203.py and tests/test_e2e_tiny.py). The approach judge on tracking samples stays on the
+   primary study (track.judge_studies), as before. Snapshot adapters are kept (not deleted at completion); about
+   7 x 138 = 966 LoRA r64 adapters in float32, roughly 260 GB (about 85 GB before).
+2. Answer rule (scoring.py): a number followed by letters counted as that number ("2i", "2 i", "2n", "5x" scored as
+   2 or 5), and Hendrycks' unit removal cut everything after "\text{ " ("5 \text{ and } 6" scored as 5). A tail now
+   counts as a unit only when it is a \text{}/\mbox{}/\mathrm{} word or a plain unit word (a known unit, or a word of
+   >= 3 letters), never i, e, pi, a connective (and, or, to, of) or a one/two-letter variable (scoring.unit_tail).
+   Reference solutions still score as correct against their own gold answers: MATH train 7,498/7,498, GSM8K train
+   7,473/7,473, MATH-500 500/500, GSM8K test 1,319/1,319 (0 mismatches before and after; tests/test_scoring.py).
+3. Judge inputs and pilot equation sets of generator samples use "verified" (as judge.py states and selection uses);
+   student evaluations use "correct" (they have no format requirement).
+4. Analysis: a registered test with a registered seed not measured is "incomplete" (no t, no p, supported None; the
+   values so far are shown); all-equal differences are "degenerate" (se = 0: no p; the old code gave p = 0); Holm over
+   {H1, H2} only when both have a p-value.
+5. Approach count, secondary: the registered measure (mean over each condition's own problems with >= 2 correct)
+   stays primary for H3 and the gate. Its problem set grows with accuracy, so a second value is reported next to it:
+   "approaches_common", both compared conditions of a seed (or the two settings of the gate) on the problems with
+   >= 2 correct in both (judge.common_subset), with the number of such problems. No decision depends on it.
+6. Near-duplicates: the exact check missed reworded copies (MATH algebra train 1509 = MATH-500 237). Rule
+   (data.NEAR_DUP): character 5-gram Jaccard >= 0.5 or a shared word 13-gram between normalized questions, and equal
+   gold answers. Found: MATH train 16 (dropped; pool 7,495 -> 7,479), GSM8K 0. Without the gold condition: MATH 172
+   problems share a 13-gram and 251 have Jaccard >= 0.5 (template siblings with other numbers and answers; kept);
+   GSM8K 4 and 4. The list is data/processed/near_duplicates.json (counts in the manifest); the data task recomputes
+   it and fails on a mismatch. Dropped: algebra 304, 1509; intermediate_algebra 190, 406, 772, 896; number_theory 100,
+   156, 297; prealgebra 93, 1124; precalculus 54, 438, 542, 699, 705 (train indices). Several share only the answer
+   with a template sibling (e.g. multiple-choice letters); dropping them is the conservative side.
+7. Leases: a worker checks that it still owns its lease before every checkpoint, snapshot, adapter and COMPLETE write
+   and at every progress report (the heartbeat marks the lease lost when its directory was removed or names another
+   worker, and never writes into a lease directory without an owner); a stale worker stops the task with LeaseLost
+   (not counted as a failure) and never removes the new owner's lease.
+8. Infilling body: stops at its first end token (item in Part 2), instead of dropping end tokens and joining the
+   fragments around them.
+9. Reproducibility on resume. AR sampling (students, AR generator, GRPO rollouts, evaluations): one generator per
+   sequence, so a sample does not depend on its batch. Dream: diffusion_generate draws from the global torch RNG for
+   the whole batch, so per-sample seeding would need a rewrite of Dream's sampler; not done. Instead, precisely: the
+   global seed of a Dream batch is stable_seed of its first member, and a batch is fixed by the shard order (16
+   problems per shard = one block of 16 x 16 = 256 prompts, Dream batches of 64 = 4 problems x 16 samples). Rows are
+   written per block, so a shard killed before its block is written repeats the same batches on resume; only a block
+   cut while its rows were being written (some lines present) is redrawn in a different composition, and those
+   samples differ from an uninterrupted run (recorded in partial.jsonl order). Left-padding width and GPU kernels
+   also enter a Dream sample. GRPO snapshots are always rewritten when reached, so after a resume they belong to the
+   trajectory that continues to the end; with checkpoints on the snapshot updates a resume restarts at a snapshot.
+10. diversity.py docstring: the intersection is over the three sources (Dream, AR, AR'), as implemented.
+
+Planned GPU-hours after these changes: README (tracking 33.2 -> 57.3 GPU-h; 16 fewer MATH pool problems -1.1 GPU-h;
+total 1,254.6 -> 1,277.5 GPU-h, with the arithmetic).

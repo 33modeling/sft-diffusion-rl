@@ -109,7 +109,8 @@ def mde(sd, n, *, alpha=0.05, power=0.8, alternative="greater"):
 
 # ---------------------------------------------------------------- tests
 def paired_t(diffs, alternative="greater"):
-    """One-sample t on paired differences. Reports the chosen alternative's p, the opposite direction and two-sided."""
+    """One-sample t on paired differences. Reports the chosen alternative's p, the opposite direction and two-sided.
+    Fewer than two differences, or all differences equal (se = 0, "status": "degenerate"): p is None."""
     if alternative not in ALTERNATIVES:
         raise ValueError(f"alternative must be one of {ALTERNATIVES}")
     x = [float(v) for v in diffs]
@@ -122,17 +123,20 @@ def paired_t(diffs, alternative="greater"):
     se = sd / math.sqrt(n)
     df = n - 1
     if se == 0:
-        t = math.inf if m > 0 else (-math.inf if m < 0 else 0.)
-    else:
-        t = m / se
-    greater = t_sf(t, df) if not math.isinf(t) else (0. if t > 0 else 1.)
-    less = 1. - greater if not math.isinf(t) else (1. - greater)
-    if t == 0 and se == 0:
-        greater = less = 1.
+        # every difference is the same value: t is undefined and the t test gives no p-value (it is not 0); the
+        # caller reports the result as degenerate instead of a rejection
+        return {**out, "sd": sd, "se": se, "t": None, "df": df, "p": None, "p_opposite": None, "p_two_sided": None,
+                "p_greater": None, "p_less": None, "status": "degenerate",
+                "note": "all paired differences are equal (se = 0): t undefined, no p-value",
+                "positive": sum(v > 0 for v in x), "negative": sum(v < 0 for v in x)}
+    t = m / se
+    greater = t_sf(t, df)
+    less = 1. - greater
     two = min(1., 2 * min(greater, less))
     p = {"greater": greater, "less": less, "two-sided": two}[alternative]
     opposite = {"greater": less, "less": greater, "two-sided": None}[alternative]
     return {**out, "sd": sd, "se": se, "t": t, "df": df, "p": p, "p_opposite": opposite, "p_two_sided": two,
+            "status": "ok",
             "p_greater": greater, "p_less": less,
             "positive": sum(v > 0 for v in x), "negative": sum(v < 0 for v in x)}
 

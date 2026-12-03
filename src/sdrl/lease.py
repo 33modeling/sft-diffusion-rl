@@ -204,20 +204,46 @@ class Leases:
 
 
 class Lease:
+    """A held lease. `lost` becomes True when another worker took the task over (its lease directory was removed as
+    stale, or owner.json names another worker); the heartbeat then stops writing, and the task checks `check()`
+    before every checkpoint / result write (grid.Context.check_lease) and aborts without writing."""
+
     def __init__(self, leases, path, t):
         self.leases, self.path, self.task = leases, path, t
         self.lost = False
+        self._no_owner = 0
         self._stop = threading.Event()
-        self._write()
+        self._write(initial=True)
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def _write(self):
-        current = self.leases._owner(self.path)
-        if current is not None and current.get("worker") != self.leases.worker:
-            self.lost = True  # taken over after a stall: the task must not write its results (execute checks)
+    def check(self):
+        """True while this worker still owns the lease (reads owner.json); sets `lost` otherwise."""
+        if self.lost:
+            return False
+        if not self.path.exists():
+            self.lost = True            # removed as stale by another worker
+        else:
+            current = self.leases._owner(self.path)
+            if current is not None and current.get("worker") != self.leases.worker:
+                self.lost = True        # taken over after a stall
+        if self.lost:
             self._stop.set()
-            return
+        return not self.lost
+
+    def _write(self, initial=False):
+        if not initial:
+            if not self.check():
+                return
+            if self.leases._owner(self.path) is None:
+                # the directory exists without owner.json: another worker may have just recreated it after a
+                # takeover; never write into it; a second beat without an owner means the lease is gone
+                self._no_owner += 1
+                if self._no_owner >= 2:
+                    self.lost = True
+                    self._stop.set()
+                return
+            self._no_owner = 0
         info = {"worker": self.leases.worker, "task": self.task["id"], "pair": self.task["pair"],
                 "kind": self.task["kind"], "block": self.task["block"], "est_hours": self.task.get("hours"),
                 "started": getattr(self, "started", None) or time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -239,6 +265,8 @@ class Lease:
     def release(self):
         self._stop.set()
         self._thread.join(timeout=5)
+        if self.lost:
+            return                      # the directory belongs to the worker that took the task over
         owner = self.leases._owner(self.path)
         if owner is None or owner.get("worker") == self.leases.worker:  # never remove a lease taken over by another
             shutil.rmtree(self.path, ignore_errors=True)

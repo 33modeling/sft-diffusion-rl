@@ -3,7 +3,8 @@
 Selection (design §방법 3, fixed before generation; configs/main.json "selection"):
   1. verified samples of a problem (scoring.verified: correct, finished, in the task's format);
   2. exact duplicates removed (whitespace- and case-normalized text), and samples equal to the reference removed;
-  3. the problem is eligible when BOTH generators have at least k such samples (v0.1.1: intersection);
+  3. the problem is eligible when ALL THREE sources (diffusion = Dream, ar = AR at T 1.0, ar-div = AR') have at
+     least k such samples (design v0.2.0 intersection; measure.select intersects every source it is given);
   4. greedy max-min selection with the word n-gram Jaccard distance: start from S = {reference}; repeatedly add the
      candidate whose smallest distance to S is largest (ties: lower sample index) until k are chosen.
 H3 measures (v0.1.1: not the selection distance):

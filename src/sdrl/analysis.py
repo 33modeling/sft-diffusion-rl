@@ -11,7 +11,14 @@ Tests are one-sided paired t tests over seeds (the same seed for all conditions)
                  and MiniLM embedding distance, same comparisons.
   H4             pass@k AUC after GRPO (mean of pass@k over k = 1..64, percent), B - A > -1 point (t on B - A + 1)
 The primary family is the study named "primary"; the other studies apply the same tests and are reported outside it.
-Exploratory (no tests): approach count, pass@1 and pass@16 at the snapshots every 32 RL updates (tracking subset),
+A test is run only when every registered seed of the study has both values ("incomplete" otherwise: no p, supported
+None); all-equal differences are "degenerate" (no p). Holm over {H1, H2} needs both p-values.
+H3 secondary (recorded): "approaches_common", the approach count of both compared conditions of a seed over the
+problems with >= 2 correct in both (judge.common_subset), next to the registered measure.
+Intermediate records (intermediate, check_intermediate, runs/analysis/intermediate.jsonl): for every study,
+condition and seed, the training-batch reward of every GRPO update and, separately, the held-out tracking values
+every 25 updates and at the last update; missing points are listed, never filled.
+Exploratory (no tests): approach count, pass@1 and pass@16 at the snapshots every 25 RL updates (tracking subset),
 reward and identical-reward-group fraction per window; Spearman rank correlations over runs of a study between
 pass@1 after RL and, before RL, the token entropy, the held-out loss and the mixed-reward fraction of the first
 window of GRPO. Also reported: the pilot decision, the intersection's difficulty distribution, generator statistics,
@@ -58,32 +65,67 @@ def collect(ctx):
             rec = dict(c)
             j = ctx.complete(t["id"] + "/judge")
             rec["approaches"] = j.get("approaches") if j else None
+            rec["approach_counts"] = None
+            clusters = ctx.runs / PAIR / (t["id"] + "/judge") / "clusters.json"
+            if j and clusters.exists():
+                from .judge import problem_counts
+                rec["approach_counts"] = problem_counts(read_json(clusters).get("final", {}),
+                                                        ctx.cfg["judge"]["min_correct"])
             out[(p["study"], p["phase"], p["condition"], p["seed"])] = rec
     return out
 
 
-def paired(values, study, phase, name, x, y):
-    seeds = sorted({k[3] for k in values if k[0] == study})
-    diffs, used = [], []
+def pair_values(a, b, name):
+    """(value of x, value of y, extra) of one seed, or None when not measured. "approaches_common" (secondary): the
+    mean approach counts of both conditions over the problems with >= 2 correct in both (judge.common_subset)."""
+    if name == "approaches_common":
+        ca, cb = a.get("approach_counts"), b.get("approach_counts")
+        if ca is None or cb is None:
+            return None
+        from .judge import common_subset
+        ids, (va, vb) = common_subset([ca, cb])
+        return None if not ids else (va, vb, {"problems": len(ids)})
+    va, vb = metric(a, name), metric(b, name)
+    return None if va is None or vb is None else (va, vb, {})
+
+
+def paired(values, study, phase, name, x, y, seeds=None):
+    """Paired differences x - y per seed. seeds: the registered seeds of the study (default: the seeds present).
+    Returns (diffs, seeds used, registered seeds without a value for x or y, per-seed extras)."""
+    if seeds is None:
+        seeds = sorted({k[3] for k in values if k[0] == study})
+    diffs, used, missing, extra = [], [], [], []
     for s in seeds:
         a, b = values.get((study, phase, x, s)), values.get((study, phase, y, s))
-        if a is None or b is None:
+        v = pair_values(a, b, name) if a is not None and b is not None else None
+        if v is None:
+            missing.append(s)
             continue
-        va, vb = metric(a, name), metric(b, name)
-        if va is None or vb is None:
-            continue
-        diffs.append(va - vb)
+        diffs.append(v[0] - v[1])
         used.append(s)
-    return diffs, used
+        extra.append(v[2])
+    return diffs, used, missing, extra
 
 
-def test(values, study, phase, name, x, y, *, margin=None, alpha=0.05):
-    diffs, seeds = paired(values, study, phase, name, x, y)
-    res = stats.noninferiority(diffs, margin) if margin is not None else stats.paired_t(diffs, "greater")
-    res = {k: v for k, v in res.items() if k != "values"}
-    res.update({"comparison": f"{label(x)} - {label(y)}", "metric": name, "phase": phase, "seeds": seeds,
+def test(values, study, phase, name, x, y, *, seeds, margin=None, alpha=0.05):
+    """One-sided paired t over the registered seeds. A registered seed without a value makes the result
+    "incomplete": no t, no p, supported None (no test on a subset of seeds); all differences equal makes it
+    "degenerate" (stats.paired_t: no p)."""
+    diffs, used, missing, extra = paired(values, study, phase, name, x, y, seeds)
+    if missing:
+        res = {"n": len(diffs), "mean": mean(diffs) if diffs else None, "sd": None, "se": None, "t": None,
+               "df": None, "p": None, "status": "incomplete", "missing_seeds": missing,
+               "note": f"no test: registered seeds {missing} have no value yet"}
+        if margin is not None:
+            res["margin"] = margin
+    else:
+        res = stats.noninferiority(diffs, margin) if margin is not None else stats.paired_t(diffs, "greater")
+        res = {k: v for k, v in res.items() if k != "values"}
+    res.update({"comparison": f"{label(x)} - {label(y)}", "metric": name, "phase": phase, "seeds": used,
                 "diffs": diffs,
                 "mde": stats.mde(res.get("sd"), len(diffs), alpha=alpha) if len(diffs) >= 2 and res.get("sd") else None})
+    if name == "approaches_common":
+        res["common_problems"] = [e.get("problems") for e in extra]
     return res
 
 
@@ -115,32 +157,43 @@ def analyze(ctx):
     cfg = ctx.cfg
     values = collect(ctx)
     alpha = 0.05
-    out = {"studies": {}, "alpha": alpha}
+    out = {"studies": {}, "alpha": alpha, "track_every": int(cfg["track"]["every"])}
     for st in studies(cfg, ctx):
         name = st["name"]
         r = {"student": st["student"], "task": st["task"], "seeds": st["seeds"],
              "family": "primary" if name == "primary" else "replication (outside the primary family)"}
-        r["H1"] = test(values, name, "grpo", "pass@1", "B", "D")
-        r["H2"] = test(values, name, "grpo", "pass@1", "B", "Cp")
-        adjusted = stats.holm({"H1": r["H1"]["p"], "H2": r["H2"]["p"]})
+        seeds = st["seeds"]
+        r["H1"] = test(values, name, "grpo", "pass@1", "B", "D", seeds=seeds)
+        r["H2"] = test(values, name, "grpo", "pass@1", "B", "Cp", seeds=seeds)
+        # Holm over {H1, H2} only when both have a p-value (an incomplete or degenerate member leaves the family open)
+        both = r["H1"]["p"] is not None and r["H2"]["p"] is not None
+        adjusted = stats.holm({"H1": r["H1"]["p"], "H2": r["H2"]["p"]}) if both else {}
         for h in ("H1", "H2"):
             r[h]["p_holm"] = adjusted.get(h)
             r[h]["supported"] = supported(r[h], alpha, "p_holm")
-        r["secondary"] = {f"B > {label(y)}": test(values, name, "grpo", "pass@1", "B", y) for y in ("C", "E", "A")}
+        r["secondary"] = {f"B > {label(y)}": test(values, name, "grpo", "pass@1", "B", y, seeds=seeds)
+                          for y in ("C", "E", "A")}
         for v in r["secondary"].values():
             v["supported"] = supported(v, alpha)
-        h3 = {f"approaches B-{label(y)}": test(values, name, "sft", "approaches", "B", y) for y in ("Cp", "A")}
+        h3 = {f"approaches B-{label(y)}": test(values, name, "sft", "approaches", "B", y, seeds=seeds)
+              for y in ("Cp", "A")}
         ps = [v["p"] for v in h3.values()]
         r["H3"] = {"tests": h3, "supported": None if any(p is None for p in ps) else all(p < alpha for p in ps),
-                   "auxiliary": {f"{m} B-{label(y)}": test(values, name, "sft", m, "B", y)
-                                 for m in ("equations", "embedding") for y in ("Cp", "A")}}
-        r["H4"] = test(values, name, "grpo", "auc", "B", "A", margin=1.0)
+                   "auxiliary": {f"{m} B-{label(y)}": test(values, name, "sft", m, "B", y, seeds=seeds)
+                                 for m in ("equations", "embedding") for y in ("Cp", "A")},
+                   # secondary (recorded, no decision): approach count on the problems with >= 2 correct in both
+                   # compared conditions of the seed (judge.common_subset), next to the registered measure
+                   "common_subset": {f"approaches_common B-{label(y)}": test(values, name, "sft", "approaches_common",
+                                                                              "B", y, seeds=seeds)
+                                     for y in ("Cp", "A")}}
+        r["H4"] = test(values, name, "grpo", "auc", "B", "A", margin=1.0, seeds=seeds)
         r["H4"]["supported"] = supported(r["H4"], alpha)
         desc = {}
         for phase in ("sft", "grpo"):
-            for m in ("pass@1", "pass@16", "auc", "approaches", "equations", "embedding", "entropy", "heldout_loss"):
+            for m in ("pass@1", "pass@16", "auc", "approaches", "approaches_common", "equations", "embedding",
+                      "entropy", "heldout_loss"):
                 for x, y in (("B", "A"), ("B", "Cp"), ("B", "C"), ("B", "D"), ("B", "E"), ("A", "D")):
-                    diffs, _ = paired(values, name, phase, m, x, y)
+                    diffs, *_ = paired(values, name, phase, m, x, y)
                     if diffs:
                         desc[f"{phase} {m} {label(x)}-{label(y)}"] = {
                             "mean": mean(diffs), "sd": stats.paired_t(diffs)["sd"] if len(diffs) >= 2 else None,
@@ -160,12 +213,16 @@ def analyze(ctx):
     out["not_run"] = [st["name"] for st in all_studies(cfg) if st not in studies(cfg, ctx)]
     out["generators"] = generator_table(ctx)
     out["curves"] = curves(ctx)
+    out["intermediate"] = intermediate(ctx)
+    out["intermediate_check"] = check_intermediate(out["intermediate"], cfg)
     out["gpu_hours"] = gpu_hours(ctx)
     return out
 
 
 def exploratory(ctx, values, st):
-    """Tracking every 32 updates and pre-RL predictors of pass@1 after RL (no tests)."""
+    """Tracking every track.every (25) updates and pre-RL predictors of pass@1 after RL (no tests). "reward" and
+    "identical_groups" are training-batch means over the window ending at that update; pass@1 / pass@16 /
+    approaches are held-out tracking values at that update."""
     from .grid import grpo_id
     name = st["name"]
     track = {}
@@ -209,6 +266,122 @@ def exploratory(ctx, values, st):
         pairs = [(r[k], r["pass@1_after"]) for r in runs if r[k] is not None and r["pass@1_after"] is not None]
         corr[k] = {"spearman": spearman(*zip(*pairs)) if len(pairs) >= 3 else None, "runs": len(pairs)}
     return {"tracking": tracking, "predictors": corr, "runs": runs}
+
+
+# ---------------------------------------------------------------- intermediate records (every 25 updates)
+TRAIN_SERIES = "training_batch_reward"
+HELDOUT_SERIES = "heldout_eval"
+
+
+def intermediate(ctx):
+    """Per GRPO run (every study, condition and seed in the queue) two separate series:
+      training_batch_reward  mean reward of the update's own P x g rollouts (training problems), at every update
+                             (COMPLETE "train_rewards", or run/updates.jsonl while the run is unfinished);
+      heldout_eval           pass@1 and pass@16 on the fixed tracking subset of the evaluation set (track.problems
+                             problems, track.samples samples, evaluation sampler and seeds) at every track step
+                             (every track.every updates and the final update; track task).
+    Steps without a value are listed under "missing" (never filled in). Returns a list of run records."""
+    from .grid import grpo_id, track_steps, tracked
+    from .util import read_jsonl
+    cfg = ctx.cfg
+    T, E = cfg["track"], cfg["eval"]
+    updates = int(cfg["grpo"]["updates"])
+    steps = track_steps(cfg)
+    out = []
+    for st in studies(cfg, ctx):
+        set_name = cfg["tasks"][st["task"]]["eval_set"]
+        for cond in cfg["conditions"]:
+            for seed in st["seeds"]:
+                rid = grpo_id(st, cond, seed)
+                g = ctx.complete(rid)
+                if g is not None and g.get("train_rewards") is not None:
+                    train = [{"update": r["update"], "reward_mean": r["reward_mean"],
+                              "identical_groups": r["identical_groups"]} for r in g["train_rewards"]]
+                    state = "complete"
+                else:
+                    path = ctx.runs / PAIR / rid / "run" / "updates.jsonl"
+                    rows = read_jsonl(path) if path.exists() else []
+                    train = [{"update": k + 1, "reward_mean": r["reward_mean"], "identical_groups": r["identical_groups"]}
+                             for k, r in enumerate(rows)]
+                    state = "running" if rows else "not started"
+                have = {r["update"] for r in train}
+                rec = {"study": st["name"], "student": st["student"], "task": st["task"], "condition": label(cond),
+                       "seed": seed, "grpo": state, "updates": updates,
+                       TRAIN_SERIES: {"protocol": f"mean 0/1 reward of the update's {cfg['grpo']['problems_per_update']}"
+                                                  f" x {cfg['grpo']['group']} training rollouts (T "
+                                                  f"{cfg['grpo']['temperature']})",
+                                      "points": train,
+                                      "missing": [u for u in range(1, updates + 1) if u not in have]}}
+                if tracked(cfg, st["name"]):
+                    t = ctx.complete(f"{rid}/track")
+                    pts = []
+                    for snap in (t or {}).get("snapshots", []):
+                        curve = snap.get("pass@k") or []
+                        pts.append({"update": snap["step"], "pass@1": snap["pass@1"],
+                                    "pass@16": curve[15] if len(curve) >= 16 else None,
+                                    "adapter_sha256": snap.get("adapter_sha256")})
+                    got = {q["update"] for q in pts}
+                    rec[HELDOUT_SERIES] = {"protocol": f"{set_name}: first {T['problems']} judge-subset problems, "
+                                                       f"{T['samples']} samples, T {E['temperature']}, eval seed "
+                                                       f"{E['eval_seed']}",
+                                           "steps": steps, "points": pts, "missing": [u for u in steps if u not in got]}
+                else:
+                    rec[HELDOUT_SERIES] = {"protocol": "not tracked (study not in track.studies)", "steps": [],
+                                           "points": [], "missing": []}
+                out.append(rec)
+    return out
+
+
+def check_intermediate(records, cfg, max_interval=25):
+    """Problems with the exported intermediate records (empty list = fine): every study and condition in the queue
+    has a record per seed; a finished GRPO run has a training-batch reward at every update; every tracked study's
+    held-out steps are at most `max_interval` updates apart and end at the last update; a finished track task has a
+    value at every step."""
+    problems = []
+    keys = {(r["study"], r["condition"], r["seed"]) for r in records}
+    for st in cfg["studies"]:
+        if not any(r["study"] == st["name"] for r in records):
+            continue      # an optional study left out of the queue (recorded in "unavailable")
+        for cond in cfg["conditions"]:
+            for seed in st["seeds"]:
+                if (st["name"], label(cond), seed) not in keys:
+                    problems.append(f"{st['name']} {label(cond)} s{seed}: no record")
+    every = int(cfg["track"]["every"])
+    if every > max_interval:
+        problems.append(f"track.every {every} > {max_interval}")
+    for r in records:
+        tag_ = f"{r['study']} {r['condition']} s{r['seed']}"
+        tr, ho = r[TRAIN_SERIES], r[HELDOUT_SERIES]
+        if r["grpo"] == "complete" and tr["missing"]:
+            problems.append(f"{tag_}: training-batch reward missing at updates {tr['missing'][:5]}")
+        if r["study"] in cfg["track"]["studies"]:
+            s = ho["steps"]
+            gaps = [b - a for a, b in zip([0] + s, s)]
+            if not s or max(gaps) > max_interval or s[-1] != r["updates"]:
+                problems.append(f"{tag_}: held-out steps {s} not every <= {max_interval} updates up to {r['updates']}")
+            if ho["points"] and ho["missing"]:
+                problems.append(f"{tag_}: held-out evaluation missing at updates {ho['missing']}")
+    return problems
+
+
+def write_intermediate(path, records):
+    """One JSON line per (run, series, update): measured values; missing updates as "status": "not measured"."""
+    rows = []
+    for r in records:
+        head = {k: r[k] for k in ("study", "student", "task", "condition", "seed")}
+        for q in r[TRAIN_SERIES]["points"]:
+            rows.append({**head, "series": TRAIN_SERIES, "update": q["update"], "reward_mean": q["reward_mean"],
+                         "identical_groups": q["identical_groups"], "status": "measured"})
+        for u in r[TRAIN_SERIES]["missing"]:
+            rows.append({**head, "series": TRAIN_SERIES, "update": u, "status": "not measured"})
+        for q in r[HELDOUT_SERIES]["points"]:
+            rows.append({**head, "series": HELDOUT_SERIES, "update": q["update"], "pass@1": q["pass@1"],
+                         "pass@16": q["pass@16"], "protocol": r[HELDOUT_SERIES]["protocol"], "status": "measured"})
+        for u in r[HELDOUT_SERIES]["missing"]:
+            rows.append({**head, "series": HELDOUT_SERIES, "update": u, "status": "not measured"})
+    from .util import write_jsonl
+    write_jsonl(path, rows)
+    return rows
 
 
 def pilot_summary(ctx):
@@ -281,6 +454,12 @@ def fmt(v, digits=2):
 
 
 def test_line(label_, r):
+    status = r.get("status")
+    if status == "incomplete":
+        return (f"  {label_:<30} INCOMPLETE: seeds {r.get('missing_seeds')} not measured; n {r.get('n')}  "
+                f"mean so far {fmt(r.get('mean'))}  (no test)")
+    if status == "degenerate":
+        return (f"  {label_:<30} DEGENERATE: all {r.get('n')} differences equal {fmt(r.get('mean'))} (se 0, no p-value)")
     return (f"  {label_:<30} n {r.get('n')}  mean {fmt(r.get('mean'))}  sd {fmt(r.get('sd'))}  t {fmt(r.get('t'))}  "
             f"p {fmt(r.get('p'), 4)}" + (f"  p_holm {fmt(r.get('p_holm'), 4)}" if "p_holm" in r else "")
             + f"  MDE {fmt(r.get('mde'))}" + (f"  -> {'supported' if r['supported'] else 'not supported'}"
@@ -347,6 +526,8 @@ def report_text(result):
         for k, v in r["H3"]["tests"].items():
             lines.append(test_line(f"H3 SFT {k}", v))
         lines.append(f"  H3 both reject: {r['H3']['supported']}")
+        for k, v in r["H3"].get("common_subset", {}).items():
+            lines.append(test_line(f"H3 sec. SFT {k}", v) + f"  problems/seed {v.get('common_problems')}")
         for k, v in r["H3"]["auxiliary"].items():
             lines.append(test_line(f"H3 aux. SFT {k}", v))
         lines.append(test_line("H4 AUC(1..64) GRPO B-A>-1", r["H4"]))
@@ -363,7 +544,8 @@ def report_text(result):
                              f"p@16 {fmt(v['pass@16'])}  appr {fmt(v['approaches'])}  eq {fmt(v['equations'])}  "
                              f"emb {fmt(v['embedding'], 4)}  H {fmt(v['entropy'], 3)}  loss {fmt(v['heldout_loss'], 3)}")
         ex = r["exploratory"]
-        lines.append("  exploratory: every 32 RL updates (mean over seeds; tracking subset for p@1, p@16, approaches)")
+        lines.append(f"  exploratory: every {result.get('track_every', 25)} RL updates (mean over seeds; held-out tracking "
+                     "subset for p@1, p@16, approaches; reward = training-batch mean over the window)")
         for cond, steps in ex["tracking"].items():
             for step, v in steps.items():
                 lines.append(f"    {cond:<3} u{step:<4} p@1 {fmt(v['pass@1'])}  p@16 {fmt(v['pass@16'])}  "
@@ -383,6 +565,17 @@ def report_text(result):
             windows = list(zip(*[c for c in seeds.values() if c])) if seeds else []
             text = " ".join(fmt(mean([w["reward"] for w in win]), 3) for win in windows)
             lines.append(f"  {study} {cond}: {text}")
+    recs = result.get("intermediate") or []
+    lines.append("\n== intermediate records (runs/analysis/intermediate.jsonl; training-batch reward every update, "
+                 "held-out tracking every 25 updates and the last)")
+    for study in sorted({r["study"] for r in recs}):
+        mine = [r for r in recs if r["study"] == study]
+        lines.append(f"  {study}: {len(mine)} runs; GRPO finished {sum(r['grpo'] == 'complete' for r in mine)}; "
+                     f"training series complete {sum(r['grpo'] == 'complete' and not r[TRAIN_SERIES]['missing'] for r in mine)}; "
+                     f"held-out series complete "
+                     f"{sum(bool(r[HELDOUT_SERIES]['points']) and not r[HELDOUT_SERIES]['missing'] for r in mine)}")
+    check = result.get("intermediate_check")
+    lines.append("  check: " + ("ok" if not check else f"{len(check)} problem(s): " + "; ".join(check[:10])))
     lines.append("\n== GPU hours (measured, from runs/queue-logs) by block: tasks, measured, planned")
     for b, v in result["gpu_hours"].items():
         lines.append(f"  {b:<12} {v['tasks']:5d} {v['gpu_hours']:9.1f} {v['planned']:9.1f}")
@@ -393,4 +586,5 @@ def write_analysis(ctx, out=None):
     result = analyze(ctx)
     path = Path(out) if out else ctx.runs / "analysis" / "analysis.json"
     write_json(path, result)
+    write_intermediate(path.with_name("intermediate.jsonl"), result["intermediate"])
     return path, result

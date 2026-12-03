@@ -12,6 +12,8 @@ def test_prereg_matches_files():
         assert sha256_file(ROOT / path) == digest, f"{path} changed after registration: record the change"
     assert pre["data_sha256"] == read_json(ROOT / "data" / "processed" / "manifest.json")["processed_sha256"]
     assert pre["calibration_sha256"] == sha256_file(ROOT / "data" / "calibration" / "approaches.json")
+    assert pre["near_duplicates_sha256"] == sha256_file(ROOT / "data" / "processed" / "near_duplicates.json")
+    assert any("amendment before any run" in h for h in pre["registration_history"])
     h = pre["hypotheses"]
     assert h["H1"]["comparison"] == "B > D" and h["H2"]["comparison"] == "B > C'"
     assert h["H3"]["comparison"] == "B > C' and B > A" and "AUC" in h["H4"]["metric"]

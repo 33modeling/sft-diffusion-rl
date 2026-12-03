@@ -1,7 +1,9 @@
 """Generation of the extra solutions, their verification and selection, and the evaluation of students.
 
-Generation seeds: stable_seed(generation seed, source, task, problem id, j) per sample j (AR: per sequence;
-Dream: the first sample of a batch seeds the batch). Evaluation seeds: stable_seed(eval_seed, "eval", set, id, j),
+Generation seeds: stable_seed(generation seed, source, task, problem id, j) per sample j (AR: per sequence, so a
+sample does not depend on its batch; Dream: the first sample of a batch seeds the global RNG for the whole batch, so a
+Dream sample depends on its batch; batches are fixed by the shard order and rows are written per block, so a resumed
+shard repeats them unless a block was cut while its rows were written; docs/DESIGN.md Part 3, item 9). Evaluation seeds: stable_seed(eval_seed, "eval", set, id, j),
 the same for every checkpoint, so all conditions and seeds are scored on the same items with the same sampler seeds.
 
 Evaluation summary (design v0.2.0, manuscript eb69f37 Sec. 4.3): pass@1 = mean accuracy over all samples of the
