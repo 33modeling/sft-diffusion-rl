@@ -96,6 +96,8 @@ def make_data(root, train=8, evaluation=3):
     (out / "processed.json").write_text(json.dumps(processed))
     from sdrl.util import sha256_file
     (out / "manifest.json").write_text(json.dumps({"processed_sha256": sha256_file(out / "processed.json")}))
+    from sdrl.data import write_near_duplicates
+    write_near_duplicates(out)
     cal = Path(root) / "data" / "calibration"
     cal.mkdir(parents=True, exist_ok=True)
     plans = [{"name": "Add", "core_idea": "3 + 4 = 7", "plan": ["add"]},

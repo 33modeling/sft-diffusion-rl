@@ -44,5 +44,47 @@
    "math500": 500
   },
   "math_train_without_boxed_dropped": 2
+ },
+ "near_duplicates": {
+  "file": "near_duplicates.json",
+  "sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
+  "rule": {
+   "char_ngram": 5,
+   "jaccard": 0.5,
+   "word_ngram": 13,
+   "same_gold": true
+  },
+  "counts": {
+   "gsm8k": {
+    "training_problems": 7473,
+    "share_word_13gram": 4,
+    "char_5gram_jaccard_ge_0.5": 4,
+    "dropped_same_gold": 0
+   },
+   "math": {
+    "training_problems": 7498,
+    "share_word_13gram": 172,
+    "char_5gram_jaccard_ge_0.5": 251,
+    "dropped_same_gold": 16
+   }
+  },
+  "dropped": [
+   "math:algebra:train:1509",
+   "math:algebra:train:304",
+   "math:intermediate_algebra:train:190",
+   "math:intermediate_algebra:train:406",
+   "math:intermediate_algebra:train:772",
+   "math:intermediate_algebra:train:896",
+   "math:number_theory:train:100",
+   "math:number_theory:train:156",
+   "math:number_theory:train:297",
+   "math:prealgebra:train:1124",
+   "math:prealgebra:train:93",
+   "math:precalculus:train:438",
+   "math:precalculus:train:54",
+   "math:precalculus:train:542",
+   "math:precalculus:train:699",
+   "math:precalculus:train:705"
+  ]
  }
 }

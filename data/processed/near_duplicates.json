@@ -1,0 +1,2822 @@
+{
+ "rule": {
+  "char_ngram": 5,
+  "jaccard": 0.5,
+  "word_ngram": 13,
+  "same_gold": true
+ },
+ "counts": {
+  "gsm8k": {
+   "training_problems": 7473,
+   "share_word_13gram": 4,
+   "char_5gram_jaccard_ge_0.5": 4,
+   "dropped_same_gold": 0
+  },
+  "math": {
+   "training_problems": 7498,
+   "share_word_13gram": 172,
+   "char_5gram_jaccard_ge_0.5": 251,
+   "dropped_same_gold": 16
+  }
+ },
+ "pairs": [
+  {
+   "train": "gsm8k:train:20",
+   "eval": "gsm8k:test:632",
+   "jaccard": 0.7005,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "gsm8k:train:406",
+   "eval": "gsm8k:test:581",
+   "jaccard": 0.2769,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "gsm8k:train:1314",
+   "eval": "gsm8k:test:602",
+   "jaccard": 0.6905,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "gsm8k:train:3726",
+   "eval": "gsm8k:test:824",
+   "jaccard": 0.5305,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "gsm8k:train:5162",
+   "eval": "gsm8k:test:602",
+   "jaccard": 0.704,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:75",
+   "eval": "math500:414",
+   "jaccard": 0.5435,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:152",
+   "eval": "math500:161",
+   "jaccard": 0.5625,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:173",
+   "eval": "math500:159",
+   "jaccard": 0.7311,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:201",
+   "eval": "math500:276",
+   "jaccard": 0.5125,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:257",
+   "eval": "math500:367",
+   "jaccard": 0.4255,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:262",
+   "eval": "math500:316",
+   "jaccard": 0.5603,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:269",
+   "eval": "math500:468",
+   "jaccard": 0.7522,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:280",
+   "eval": "math500:31",
+   "jaccard": 0.625,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:302",
+   "eval": "math500:161",
+   "jaccard": 0.6,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:304",
+   "eval": "math500:386",
+   "jaccard": 0.7581,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:algebra:train:315",
+   "eval": "math500:2",
+   "jaccard": 0.5288,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:386",
+   "eval": "math500:391",
+   "jaccard": 0.6061,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:392",
+   "eval": "math500:435",
+   "jaccard": 0.506,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:396",
+   "eval": "math500:443",
+   "jaccard": 0.6316,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:516",
+   "eval": "math500:161",
+   "jaccard": 0.6,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:520",
+   "eval": "math500:319",
+   "jaccard": 0.7973,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:529",
+   "eval": "math500:33",
+   "jaccard": 0.5697,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:567",
+   "eval": "math500:87",
+   "jaccard": 0.7846,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:677",
+   "eval": "math500:356",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:677",
+   "eval": "math500:383",
+   "jaccard": 0.5481,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:781",
+   "eval": "math500:159",
+   "jaccard": 0.6212,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:802",
+   "eval": "math500:231",
+   "jaccard": 0.8161,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:820",
+   "eval": "math500:183",
+   "jaccard": 0.7396,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:839",
+   "eval": "math500:122",
+   "jaccard": 0.7893,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:846",
+   "eval": "math500:174",
+   "jaccard": 0.6711,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1039",
+   "eval": "math500:258",
+   "jaccard": 0.5907,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1079",
+   "eval": "math500:427",
+   "jaccard": 0.5108,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1108",
+   "eval": "math500:387",
+   "jaccard": 0.549,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1168",
+   "eval": "math500:161",
+   "jaccard": 0.6,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1174",
+   "eval": "math500:424",
+   "jaccard": 0.7561,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1188",
+   "eval": "math500:153",
+   "jaccard": 0.1053,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1209",
+   "eval": "math500:8",
+   "jaccard": 0.7857,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1227",
+   "eval": "math500:161",
+   "jaccard": 0.6429,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1248",
+   "eval": "math500:354",
+   "jaccard": 0.5696,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1256",
+   "eval": "math500:123",
+   "jaccard": 0.7614,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1278",
+   "eval": "math500:275",
+   "jaccard": 0.75,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1319",
+   "eval": "math500:242",
+   "jaccard": 0.6209,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1324",
+   "eval": "math500:123",
+   "jaccard": 0.7204,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1358",
+   "eval": "math500:2",
+   "jaccard": 0.5234,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1376",
+   "eval": "math500:446",
+   "jaccard": 0.832,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1379",
+   "eval": "math500:174",
+   "jaccard": 0.6364,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1394",
+   "eval": "math500:356",
+   "jaccard": 0.5288,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1394",
+   "eval": "math500:383",
+   "jaccard": 0.58,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1425",
+   "eval": "math500:161",
+   "jaccard": 0.625,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1433",
+   "eval": "math500:93",
+   "jaccard": 0.7723,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1452",
+   "eval": "math500:159",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1509",
+   "eval": "math500:237",
+   "jaccard": 0.5765,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:algebra:train:1548",
+   "eval": "math500:468",
+   "jaccard": 0.6891,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1597",
+   "eval": "math500:388",
+   "jaccard": 0.6044,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1624",
+   "eval": "math500:87",
+   "jaccard": 0.5733,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1650",
+   "eval": "math500:8",
+   "jaccard": 0.5798,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1661",
+   "eval": "math500:316",
+   "jaccard": 0.5487,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1687",
+   "eval": "math500:446",
+   "jaccard": 0.5862,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1720",
+   "eval": "math500:159",
+   "jaccard": 0.5214,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:algebra:train:1732",
+   "eval": "math500:463",
+   "jaccard": 0.619,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:33",
+   "eval": "math500:115",
+   "jaccard": 0.8261,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:36",
+   "eval": "math500:115",
+   "jaccard": 0.8261,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:120",
+   "eval": "math500:348",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:153",
+   "eval": "math500:32",
+   "jaccard": 0.5989,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:157",
+   "eval": "math500:226",
+   "jaccard": 0.9,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:178",
+   "eval": "math500:226",
+   "jaccard": 0.8095,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:189",
+   "eval": "math500:89",
+   "jaccard": 0.569,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:191",
+   "eval": "math500:226",
+   "jaccard": 0.7103,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:199",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:206",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:207",
+   "eval": "math500:115",
+   "jaccard": 0.8382,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:243",
+   "eval": "math500:330",
+   "jaccard": 0.5613,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:246",
+   "eval": "math500:226",
+   "jaccard": 0.6881,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:254",
+   "eval": "math500:348",
+   "jaccard": 0.55,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:262",
+   "eval": "math500:348",
+   "jaccard": 0.55,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:289",
+   "eval": "math500:155",
+   "jaccard": 0.8759,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:300",
+   "eval": "math500:115",
+   "jaccard": 0.8143,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:308",
+   "eval": "math500:142",
+   "jaccard": 0.5684,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:317",
+   "eval": "math500:226",
+   "jaccard": 0.614,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:318",
+   "eval": "math500:32",
+   "jaccard": 0.5258,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:320",
+   "eval": "math500:348",
+   "jaccard": 0.55,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:322",
+   "eval": "math500:115",
+   "jaccard": 0.76,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:324",
+   "eval": "math500:226",
+   "jaccard": 0.5929,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:326",
+   "eval": "math500:475",
+   "jaccard": 0.2281,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:328",
+   "eval": "math500:475",
+   "jaccard": 0.1667,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:350",
+   "eval": "math500:475",
+   "jaccard": 0.1776,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:351",
+   "eval": "math500:475",
+   "jaccard": 0.1723,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:355",
+   "eval": "math500:475",
+   "jaccard": 0.1479,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:357",
+   "eval": "math500:475",
+   "jaccard": 0.2267,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:365",
+   "eval": "math500:475",
+   "jaccard": 0.1682,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:367",
+   "eval": "math500:475",
+   "jaccard": 0.2111,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:368",
+   "eval": "math500:475",
+   "jaccard": 0.1932,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:371",
+   "eval": "math500:475",
+   "jaccard": 0.2056,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:372",
+   "eval": "math500:475",
+   "jaccard": 0.1549,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:374",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:379",
+   "eval": "math500:475",
+   "jaccard": 0.1846,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:381",
+   "eval": "math500:475",
+   "jaccard": 0.2004,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:389",
+   "eval": "math500:475",
+   "jaccard": 0.1558,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:401",
+   "eval": "math500:475",
+   "jaccard": 0.1722,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:402",
+   "eval": "math500:475",
+   "jaccard": 0.1431,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:404",
+   "eval": "math500:475",
+   "jaccard": 0.1622,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:413",
+   "eval": "math500:475",
+   "jaccard": 0.1461,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:416",
+   "eval": "math500:475",
+   "jaccard": 0.1664,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:479",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:481",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:489",
+   "eval": "math500:348",
+   "jaccard": 0.55,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:495",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:507",
+   "eval": "math500:348",
+   "jaccard": 0.5238,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:536",
+   "eval": "math500:348",
+   "jaccard": 0.55,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:543",
+   "eval": "math500:32",
+   "jaccard": 0.3204,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:568",
+   "eval": "math500:348",
+   "jaccard": 0.55,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:573",
+   "eval": "math500:226",
+   "jaccard": 0.7476,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:574",
+   "eval": "math500:115",
+   "jaccard": 0.8028,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:611",
+   "eval": "math500:348",
+   "jaccard": 0.55,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:626",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:636",
+   "eval": "math500:348",
+   "jaccard": 0.5238,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:692",
+   "eval": "math500:86",
+   "jaccard": 0.4833,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:711",
+   "eval": "math500:348",
+   "jaccard": 0.5789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:716",
+   "eval": "math500:226",
+   "jaccard": 0.6339,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:759",
+   "eval": "math500:226",
+   "jaccard": 0.7692,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:counting_and_probability:train:766",
+   "eval": "math500:115",
+   "jaccard": 0.8261,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:1",
+   "eval": "math500:320",
+   "jaccard": 0.9441,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:40",
+   "eval": "math500:499",
+   "jaccard": 0.5704,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:42",
+   "eval": "math500:475",
+   "jaccard": 0.1758,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:60",
+   "eval": "math500:94",
+   "jaccard": 0.0883,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:123",
+   "eval": "math500:123",
+   "jaccard": 0.8947,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:192",
+   "eval": "math500:499",
+   "jaccard": 0.2759,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:198",
+   "eval": "math500:94",
+   "jaccard": 0.0812,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:288",
+   "eval": "math500:14",
+   "jaccard": 0.1469,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:397",
+   "eval": "math500:45",
+   "jaccard": 0.6941,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:429",
+   "eval": "math500:475",
+   "jaccard": 0.1537,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:444",
+   "eval": "math500:475",
+   "jaccard": 0.1554,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:445",
+   "eval": "math500:475",
+   "jaccard": 0.0984,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:451",
+   "eval": "math500:475",
+   "jaccard": 0.1441,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:455",
+   "eval": "math500:475",
+   "jaccard": 0.1564,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:457",
+   "eval": "math500:475",
+   "jaccard": 0.1369,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:458",
+   "eval": "math500:475",
+   "jaccard": 0.1283,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:459",
+   "eval": "math500:475",
+   "jaccard": 0.1472,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:460",
+   "eval": "math500:475",
+   "jaccard": 0.1488,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:462",
+   "eval": "math500:475",
+   "jaccard": 0.1546,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:468",
+   "eval": "math500:475",
+   "jaccard": 0.1606,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:477",
+   "eval": "math500:475",
+   "jaccard": 0.1729,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:482",
+   "eval": "math500:475",
+   "jaccard": 0.1429,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:488",
+   "eval": "math500:475",
+   "jaccard": 0.1777,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:489",
+   "eval": "math500:475",
+   "jaccard": 0.1014,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:513",
+   "eval": "math500:475",
+   "jaccard": 0.126,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:526",
+   "eval": "math500:475",
+   "jaccard": 0.1241,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:534",
+   "eval": "math500:475",
+   "jaccard": 0.1321,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:538",
+   "eval": "math500:475",
+   "jaccard": 0.1357,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:544",
+   "eval": "math500:475",
+   "jaccard": 0.1263,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:561",
+   "eval": "math500:475",
+   "jaccard": 0.1949,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:563",
+   "eval": "math500:475",
+   "jaccard": 0.1341,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:607",
+   "eval": "math500:166",
+   "jaccard": 0.0825,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:627",
+   "eval": "math500:352",
+   "jaccard": 0.1413,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:653",
+   "eval": "math500:352",
+   "jaccard": 0.1544,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:697",
+   "eval": "math500:177",
+   "jaccard": 0.7976,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:739",
+   "eval": "math500:152",
+   "jaccard": 0.1571,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:799",
+   "eval": "math500:189",
+   "jaccard": 0.6902,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:821",
+   "eval": "math500:314",
+   "jaccard": 0.1448,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:834",
+   "eval": "math500:152",
+   "jaccard": 0.1497,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:geometry:train:846",
+   "eval": "math500:94",
+   "jaccard": 0.1112,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:2",
+   "eval": "math500:110",
+   "jaccard": 0.3554,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:6",
+   "eval": "math500:147",
+   "jaccard": 0.6505,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:6",
+   "eval": "math500:332",
+   "jaccard": 0.697,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:6",
+   "eval": "math500:429",
+   "jaccard": 0.5093,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:9",
+   "eval": "math500:312",
+   "jaccard": 0.6267,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:32",
+   "eval": "math500:120",
+   "jaccard": 0.6966,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:166",
+   "eval": "math500:147",
+   "jaccard": 0.5785,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:166",
+   "eval": "math500:332",
+   "jaccard": 0.5882,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:190",
+   "eval": "math500:147",
+   "jaccard": 0.6916,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:intermediate_algebra:train:190",
+   "eval": "math500:332",
+   "jaccard": 0.7549,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:194",
+   "eval": "math500:332",
+   "jaccard": 0.5856,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:214",
+   "eval": "math500:358",
+   "jaccard": 0.6883,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:217",
+   "eval": "math500:134",
+   "jaccard": 0.1566,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:224",
+   "eval": "math500:134",
+   "jaccard": 0.1873,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:240",
+   "eval": "math500:428",
+   "jaccard": 0.6186,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:240",
+   "eval": "math500:429",
+   "jaccard": 0.6262,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:296",
+   "eval": "math500:147",
+   "jaccard": 0.5167,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:296",
+   "eval": "math500:332",
+   "jaccard": 0.6216,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:296",
+   "eval": "math500:428",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:328",
+   "eval": "math500:134",
+   "jaccard": 0.374,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:406",
+   "eval": "math500:147",
+   "jaccard": 0.633,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:intermediate_algebra:train:406",
+   "eval": "math500:332",
+   "jaccard": 0.76,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:407",
+   "eval": "math500:134",
+   "jaccard": 0.2195,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:437",
+   "eval": "math500:360",
+   "jaccard": 0.1876,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:460",
+   "eval": "math500:358",
+   "jaccard": 0.7152,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:560",
+   "eval": "math500:428",
+   "jaccard": 0.6435,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:560",
+   "eval": "math500:429",
+   "jaccard": 0.6381,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:572",
+   "eval": "math500:360",
+   "jaccard": 0.1484,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:576",
+   "eval": "math500:147",
+   "jaccard": 0.5856,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:576",
+   "eval": "math500:332",
+   "jaccard": 0.7059,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:620",
+   "eval": "math500:401",
+   "jaccard": 0.5098,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:646",
+   "eval": "math500:147",
+   "jaccard": 0.5702,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:646",
+   "eval": "math500:332",
+   "jaccard": 0.6068,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:671",
+   "eval": "math500:312",
+   "jaccard": 0.6912,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:703",
+   "eval": "math500:360",
+   "jaccard": 0.1882,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:715",
+   "eval": "math500:409",
+   "jaccard": 0.6486,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:729",
+   "eval": "math500:312",
+   "jaccard": 0.6812,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:758",
+   "eval": "math500:51",
+   "jaccard": 0.5075,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:758",
+   "eval": "math500:439",
+   "jaccard": 0.5075,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:759",
+   "eval": "math500:470",
+   "jaccard": 0.5041,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:767",
+   "eval": "math500:147",
+   "jaccard": 0.713,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:767",
+   "eval": "math500:332",
+   "jaccard": 0.6789,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:772",
+   "eval": "math500:194",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:intermediate_algebra:train:772",
+   "eval": "math500:252",
+   "jaccard": 0.5405,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:773",
+   "eval": "math500:147",
+   "jaccard": 0.5188,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:773",
+   "eval": "math500:332",
+   "jaccard": 0.5504,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:790",
+   "eval": "math500:428",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:802",
+   "eval": "math500:147",
+   "jaccard": 0.5169,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:802",
+   "eval": "math500:332",
+   "jaccard": 0.5259,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:812",
+   "eval": "math500:134",
+   "jaccard": 0.636,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:836",
+   "eval": "math500:194",
+   "jaccard": 0.5914,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:884",
+   "eval": "math500:332",
+   "jaccard": 0.5385,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:896",
+   "eval": "math500:63",
+   "jaccard": 0.7805,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:intermediate_algebra:train:961",
+   "eval": "math500:304",
+   "jaccard": 0.6604,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:967",
+   "eval": "math500:51",
+   "jaccard": 0.5246,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:967",
+   "eval": "math500:439",
+   "jaccard": 0.5246,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:988",
+   "eval": "math500:428",
+   "jaccard": 0.65,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1021",
+   "eval": "math500:118",
+   "jaccard": 0.5377,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1033",
+   "eval": "math500:184",
+   "jaccard": 0.5565,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1033",
+   "eval": "math500:355",
+   "jaccard": 0.7143,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1055",
+   "eval": "math500:147",
+   "jaccard": 0.5948,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1055",
+   "eval": "math500:332",
+   "jaccard": 0.7103,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1075",
+   "eval": "math500:184",
+   "jaccard": 0.5167,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1075",
+   "eval": "math500:355",
+   "jaccard": 0.7273,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1083",
+   "eval": "math500:51",
+   "jaccard": 0.7143,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1083",
+   "eval": "math500:439",
+   "jaccard": 0.7143,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1096",
+   "eval": "math500:289",
+   "jaccard": 0.5086,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1096",
+   "eval": "math500:355",
+   "jaccard": 0.5138,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1096",
+   "eval": "math500:429",
+   "jaccard": 0.5577,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1113",
+   "eval": "math500:295",
+   "jaccard": 0.2163,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1121",
+   "eval": "math500:456",
+   "jaccard": 0.5978,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1145",
+   "eval": "math500:428",
+   "jaccard": 0.6324,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1180",
+   "eval": "math500:134",
+   "jaccard": 0.6172,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1246",
+   "eval": "math500:259",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1253",
+   "eval": "math500:360",
+   "jaccard": 0.1096,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1255",
+   "eval": "math500:193",
+   "jaccard": 0.8742,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1265",
+   "eval": "math500:61",
+   "jaccard": 0.7714,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:intermediate_algebra:train:1270",
+   "eval": "math500:120",
+   "jaccard": 0.7045,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:33",
+   "eval": "math500:30",
+   "jaccard": 0.5256,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:46",
+   "eval": "math500:89",
+   "jaccard": 0.5667,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:58",
+   "eval": "math500:30",
+   "jaccard": 0.5513,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:85",
+   "eval": "math500:268",
+   "jaccard": 0.5373,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:85",
+   "eval": "math500:415",
+   "jaccard": 0.5469,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:95",
+   "eval": "math500:268",
+   "jaccard": 0.5303,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:95",
+   "eval": "math500:415",
+   "jaccard": 0.5397,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:100",
+   "eval": "math500:268",
+   "jaccard": 0.5075,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:number_theory:train:100",
+   "eval": "math500:415",
+   "jaccard": 0.5397,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:116",
+   "eval": "math500:335",
+   "jaccard": 0.5708,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:154",
+   "eval": "math500:272",
+   "jaccard": 0.7248,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:156",
+   "eval": "math500:335",
+   "jaccard": 0.7292,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:number_theory:train:210",
+   "eval": "math500:406",
+   "jaccard": 0.5273,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:232",
+   "eval": "math500:268",
+   "jaccard": 0.5152,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:232",
+   "eval": "math500:415",
+   "jaccard": 0.5484,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:237",
+   "eval": "math500:268",
+   "jaccard": 0.5469,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:237",
+   "eval": "math500:415",
+   "jaccard": 0.5574,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:247",
+   "eval": "math500:268",
+   "jaccard": 0.5152,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:247",
+   "eval": "math500:415",
+   "jaccard": 0.5484,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:286",
+   "eval": "math500:89",
+   "jaccard": 0.5156,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:297",
+   "eval": "math500:268",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:number_theory:train:297",
+   "eval": "math500:415",
+   "jaccard": 0.5556,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:372",
+   "eval": "math500:268",
+   "jaccard": 0.5571,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:372",
+   "eval": "math500:415",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:376",
+   "eval": "math500:268",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:376",
+   "eval": "math500:415",
+   "jaccard": 0.5312,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:386",
+   "eval": "math500:89",
+   "jaccard": 0.5484,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:387",
+   "eval": "math500:268",
+   "jaccard": 0.5152,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:387",
+   "eval": "math500:415",
+   "jaccard": 0.5484,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:396",
+   "eval": "math500:268",
+   "jaccard": 0.5152,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:396",
+   "eval": "math500:415",
+   "jaccard": 0.5484,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:397",
+   "eval": "math500:89",
+   "jaccard": 0.5156,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:408",
+   "eval": "math500:473",
+   "jaccard": 0.3199,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:483",
+   "eval": "math500:268",
+   "jaccard": 0.5075,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:483",
+   "eval": "math500:415",
+   "jaccard": 0.5397,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:497",
+   "eval": "math500:406",
+   "jaccard": 0.5577,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:520",
+   "eval": "math500:268",
+   "jaccard": 0.5231,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:520",
+   "eval": "math500:415",
+   "jaccard": 0.5574,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:558",
+   "eval": "math500:30",
+   "jaccard": 0.5733,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:598",
+   "eval": "math500:350",
+   "jaccard": 0.6897,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:686",
+   "eval": "math500:350",
+   "jaccard": 0.6364,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:735",
+   "eval": "math500:268",
+   "jaccard": 0.5075,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:735",
+   "eval": "math500:415",
+   "jaccard": 0.5397,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:741",
+   "eval": "math500:268",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:741",
+   "eval": "math500:415",
+   "jaccard": 0.5806,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:750",
+   "eval": "math500:271",
+   "jaccard": 0.5229,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:775",
+   "eval": "math500:137",
+   "jaccard": 0.5472,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:848",
+   "eval": "math500:268",
+   "jaccard": 0.5385,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:848",
+   "eval": "math500:415",
+   "jaccard": 0.5738,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:865",
+   "eval": "math500:135",
+   "jaccard": 0.619,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:number_theory:train:868",
+   "eval": "math500:268",
+   "jaccard": 0.9649,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:2",
+   "eval": "math500:314",
+   "jaccard": 0.1662,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:9",
+   "eval": "math500:301",
+   "jaccard": 0.8096,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:25",
+   "eval": "math500:89",
+   "jaccard": 0.5965,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:40",
+   "eval": "math500:166",
+   "jaccard": 0.8827,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:93",
+   "eval": "math500:404",
+   "jaccard": 0.7581,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:prealgebra:train:102",
+   "eval": "math500:468",
+   "jaccard": 0.7069,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:104",
+   "eval": "math500:89",
+   "jaccard": 0.5593,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:221",
+   "eval": "math500:54",
+   "jaccard": 0.5161,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:419",
+   "eval": "math500:189",
+   "jaccard": 0.0758,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:496",
+   "eval": "math500:31",
+   "jaccard": 0.8571,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:544",
+   "eval": "math500:31",
+   "jaccard": 0.7333,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:602",
+   "eval": "math500:31",
+   "jaccard": 0.6471,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:639",
+   "eval": "math500:268",
+   "jaccard": 0.5294,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:639",
+   "eval": "math500:415",
+   "jaccard": 0.5385,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:697",
+   "eval": "math500:86",
+   "jaccard": 0.6045,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:703",
+   "eval": "math500:135",
+   "jaccard": 0.558,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:752",
+   "eval": "math500:135",
+   "jaccard": 0.5464,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:871",
+   "eval": "math500:264",
+   "jaccard": 0.0832,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:936",
+   "eval": "math500:89",
+   "jaccard": 0.5556,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:952",
+   "eval": "math500:89",
+   "jaccard": 0.569,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:994",
+   "eval": "math500:384",
+   "jaccard": 0.5455,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:1053",
+   "eval": "math500:31",
+   "jaccard": 0.625,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:1124",
+   "eval": "math500:438",
+   "jaccard": 0.5043,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:prealgebra:train:1149",
+   "eval": "math500:229",
+   "jaccard": 0.6753,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:1162",
+   "eval": "math500:318",
+   "jaccard": 0.5882,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:prealgebra:train:1171",
+   "eval": "math500:378",
+   "jaccard": 0.5059,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:10",
+   "eval": "math500:206",
+   "jaccard": 0.5938,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:13",
+   "eval": "math500:408",
+   "jaccard": 0.5,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:15",
+   "eval": "math500:0",
+   "jaccard": 0.6918,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:31",
+   "eval": "math500:492",
+   "jaccard": 0.3318,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:33",
+   "eval": "math500:179",
+   "jaccard": 0.4178,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:46",
+   "eval": "math500:17",
+   "jaccard": 0.3761,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:54",
+   "eval": "math500:255",
+   "jaccard": 0.3346,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:precalculus:train:56",
+   "eval": "math500:360",
+   "jaccard": 0.8436,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:78",
+   "eval": "math500:177",
+   "jaccard": 0.105,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:78",
+   "eval": "math500:352",
+   "jaccard": 0.1664,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:105",
+   "eval": "math500:179",
+   "jaccard": 0.7877,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:144",
+   "eval": "math500:352",
+   "jaccard": 0.1644,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:146",
+   "eval": "math500:431",
+   "jaccard": 0.6264,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:147",
+   "eval": "math500:0",
+   "jaccard": 0.8819,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:167",
+   "eval": "math500:53",
+   "jaccard": 0.7887,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:216",
+   "eval": "math500:17",
+   "jaccard": 0.8725,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:220",
+   "eval": "math500:53",
+   "jaccard": 0.5758,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:222",
+   "eval": "math500:17",
+   "jaccard": 0.4091,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:241",
+   "eval": "math500:17",
+   "jaccard": 0.8697,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:246",
+   "eval": "math500:352",
+   "jaccard": 0.1856,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:250",
+   "eval": "math500:255",
+   "jaccard": 0.7595,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:255",
+   "eval": "math500:370",
+   "jaccard": 0.6364,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:257",
+   "eval": "math500:53",
+   "jaccard": 0.5676,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:259",
+   "eval": "math500:206",
+   "jaccard": 0.3122,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:265",
+   "eval": "math500:431",
+   "jaccard": 0.7805,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:267",
+   "eval": "math500:352",
+   "jaccard": 0.202,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:278",
+   "eval": "math500:255",
+   "jaccard": 0.3956,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:284",
+   "eval": "math500:95",
+   "jaccard": 0.5238,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:286",
+   "eval": "math500:227",
+   "jaccard": 0.7772,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:294",
+   "eval": "math500:53",
+   "jaccard": 0.5758,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:296",
+   "eval": "math500:118",
+   "jaccard": 0.5217,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:304",
+   "eval": "math500:340",
+   "jaccard": 0.5122,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:308",
+   "eval": "math500:255",
+   "jaccard": 0.7748,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:321",
+   "eval": "math500:28",
+   "jaccard": 0.8397,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:321",
+   "eval": "math500:402",
+   "jaccard": 0.5811,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:348",
+   "eval": "math500:95",
+   "jaccard": 0.6146,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:349",
+   "eval": "math500:255",
+   "jaccard": 0.7727,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:354",
+   "eval": "math500:425",
+   "jaccard": 0.3187,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:355",
+   "eval": "math500:255",
+   "jaccard": 0.3602,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:373",
+   "eval": "math500:0",
+   "jaccard": 0.5141,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:379",
+   "eval": "math500:352",
+   "jaccard": 0.1669,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:382",
+   "eval": "math500:0",
+   "jaccard": 0.8462,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:393",
+   "eval": "math500:255",
+   "jaccard": 0.3427,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:401",
+   "eval": "math500:352",
+   "jaccard": 0.217,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:404",
+   "eval": "math500:53",
+   "jaccard": 0.5758,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:409",
+   "eval": "math500:46",
+   "jaccard": 1.0,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:425",
+   "eval": "math500:109",
+   "jaccard": 0.6111,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:437",
+   "eval": "math500:227",
+   "jaccard": 0.7196,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:438",
+   "eval": "math500:227",
+   "jaccard": 0.7772,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:precalculus:train:450",
+   "eval": "math500:206",
+   "jaccard": 0.26,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:454",
+   "eval": "math500:255",
+   "jaccard": 0.8551,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:462",
+   "eval": "math500:206",
+   "jaccard": 0.6053,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:463",
+   "eval": "math500:179",
+   "jaccard": 0.5395,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:468",
+   "eval": "math500:179",
+   "jaccard": 0.5973,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:480",
+   "eval": "math500:0",
+   "jaccard": 0.6601,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:488",
+   "eval": "math500:370",
+   "jaccard": 0.5238,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:500",
+   "eval": "math500:179",
+   "jaccard": 0.533,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:515",
+   "eval": "math500:17",
+   "jaccard": 0.6986,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:533",
+   "eval": "math500:0",
+   "jaccard": 0.8871,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:542",
+   "eval": "math500:255",
+   "jaccard": 0.2896,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:precalculus:train:548",
+   "eval": "math500:0",
+   "jaccard": 0.8682,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:553",
+   "eval": "math500:206",
+   "jaccard": 0.3032,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:571",
+   "eval": "math500:360",
+   "jaccard": 0.7841,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:583",
+   "eval": "math500:408",
+   "jaccard": 0.7778,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:601",
+   "eval": "math500:179",
+   "jaccard": 0.5364,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:608",
+   "eval": "math500:17",
+   "jaccard": 0.8697,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:617",
+   "eval": "math500:255",
+   "jaccard": 0.7843,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:631",
+   "eval": "math500:408",
+   "jaccard": 0.5041,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:647",
+   "eval": "math500:99",
+   "jaccard": 0.507,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:650",
+   "eval": "math500:0",
+   "jaccard": 0.5673,
+   "shared_word_ngram": false,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:656",
+   "eval": "math500:17",
+   "jaccard": 0.5739,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:674",
+   "eval": "math500:352",
+   "jaccard": 0.1651,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:682",
+   "eval": "math500:0",
+   "jaccard": 0.3934,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:690",
+   "eval": "math500:179",
+   "jaccard": 0.3299,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:692",
+   "eval": "math500:352",
+   "jaccard": 0.2068,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:699",
+   "eval": "math500:227",
+   "jaccard": 0.9399,
+   "shared_word_ngram": true,
+   "same_gold": true
+  },
+  {
+   "train": "math:precalculus:train:702",
+   "eval": "math500:255",
+   "jaccard": 0.3484,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:705",
+   "eval": "math500:307",
+   "jaccard": 0.6098,
+   "shared_word_ngram": false,
+   "same_gold": true
+  },
+  {
+   "train": "math:precalculus:train:720",
+   "eval": "math500:492",
+   "jaccard": 0.8462,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:723",
+   "eval": "math500:352",
+   "jaccard": 0.2627,
+   "shared_word_ngram": true,
+   "same_gold": false
+  },
+  {
+   "train": "math:precalculus:train:736",
+   "eval": "math500:179",
+   "jaccard": 0.4758,
+   "shared_word_ngram": true,
+   "same_gold": false
+  }
+ ],
+ "dropped": [
+  "math:algebra:train:1509",
+  "math:algebra:train:304",
+  "math:intermediate_algebra:train:190",
+  "math:intermediate_algebra:train:406",
+  "math:intermediate_algebra:train:772",
+  "math:intermediate_algebra:train:896",
+  "math:number_theory:train:100",
+  "math:number_theory:train:156",
+  "math:number_theory:train:297",
+  "math:prealgebra:train:1124",
+  "math:prealgebra:train:93",
+  "math:precalculus:train:438",
+  "math:precalculus:train:54",
+  "math:precalculus:train:542",
+  "math:precalculus:train:699",
+  "math:precalculus:train:705"
+ ],
+ "built": "2026-12-03T15:55:38+0900"
+}

@@ -1,5 +1,6 @@
 """Every module compiles; the CLI commands run.sh calls (status, dry-run, retry-failed, report, prompts) run on the
-real configuration; the data file matches its manifest and no pool problem is in an evaluation set."""
+real configuration; the data file matches its manifest, no pool problem is in an evaluation set and the near-duplicate
+list (committed, recomputed by the data task) is applied."""
 import json
 from pathlib import Path
 import py_compile
@@ -32,9 +33,15 @@ def test_data_manifest_pools_and_overlap():
     assert sha256_file(ROOT / "data" / "processed" / "processed.json") == m["processed_sha256"]
     d = Dataset.load(ROOT / "data" / "processed" / "processed.json", cfg=load_config())
     evals = d.eval_questions()
-    for task, size in (("gsm8k", 7473), ("math", 7495)):    # MATH levels 1-5: 1 problem also in MATH-500, dropped
+    # MATH levels 1-5: 7,496 problems; 1 equal to a MATH-500 question after normalization and 16 near-duplicates with
+    # the same gold answer (data.NEAR_DUP) dropped; GSM8K: none
+    for task, size, near in (("gsm8k", 7473, 0), ("math", 7479, 16)):
         ids, info = d.pool(task)
         assert len(ids) == size and not any(normalize(d.problem(i)["question"]) in evals for i in ids)
+        assert len(info["dropped_near_duplicate"]) == near and info["near_duplicate_list"]
+    assert "math:algebra:train:1509" in m["near_duplicates"]["dropped"]          # = MATH-500 237, reworded
+    assert m["near_duplicates"]["sha256"] == sha256_file(ROOT / "data" / "processed" / "near_duplicates.json")
+    assert m["near_duplicates"]["counts"]["math"]["dropped_same_gold"] == 16
     assert {d.problem(i)["level"] for i in d.pool("math")[0]} == {1, 2, 3, 4, 5}
     assert len(d.eval_set("math500")) == 500 and len(d.eval_set("gsm8k")) == 1319
     assert all(r["solution"] for r in d.eval_set("math500") + d.eval_set("gsm8k"))   # held-out loss references

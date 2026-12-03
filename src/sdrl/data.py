@@ -3,7 +3,7 @@
 Sources (pinned Hub commits; every file checked against its sha256):
   gsm8k     openai/gsm8k main/{train,test}. Reference solution = the "answer" field with the calculator annotations
             <<...>> removed (it ends with "#### <number>"); gold = the number after "####".
-  math      EleutherAI/hendrycks_math, train split of all seven subjects; levels 1-3 form the training pool.
+  math      EleutherAI/hendrycks_math, train split of all seven subjects; levels 1-5 form the training pool.
             Reference solution = the "solution" field (it ends in \\boxed{...}); gold = the last \\boxed{} content.
   math500   HuggingFaceH4/MATH-500 test.jsonl (500 problems of the MATH test split); gold = "answer".
 Evaluation items keep their reference solution (GSM8K test "answer" without calculator annotations, MATH-500
@@ -12,7 +12,8 @@ Evaluation items keep their reference solution (GSM8K test "answer" without calc
 `python -m sdrl data build` downloads them (HF_ENDPOINT, default huggingface.co) and writes
 data/processed/processed.json and manifest.json. Both are committed, so the cluster needs no dataset download; the
 `data/<task>` task only checks the file against the manifest, builds the pool and checks that no pool problem
-appears in an evaluation set (normalized text; such problems are dropped from the pool and counted).
+appears in an evaluation set (normalized text; such problems are dropped from the pool and counted) and that the
+committed near-duplicate list (NEAR_DUP below) matches a fresh computation.
 """
 from __future__ import annotations
 
@@ -185,10 +186,91 @@ def normalize(text):
     return " ".join(re.sub(r"[^\w]+", " ", str(text).lower()).split())
 
 
+# Near-duplicate check (added before any run, 2026-12-03; the exact check above missed reworded copies such as
+# MATH algebra train 1509 = MATH-500 237). A training problem is a near-duplicate of an evaluation problem when the
+# normalized questions have character 5-gram Jaccard similarity >= 0.5 or share a normalized word 13-gram, AND the
+# two gold answers are equal (scoring.answer_equal either way). Template siblings with other numbers and another
+# answer are not counted (they do not leak the evaluation answer). The list is computed by
+# `python -m sdrl data near-duplicates` into data/processed/near_duplicates.json (committed; counts in the manifest),
+# the pool drops the listed training problems, and the data/<task> task recomputes the list and fails on a mismatch.
+NEAR_DUP = {"char_ngram": 5, "jaccard": 0.5, "word_ngram": 13, "same_gold": True}
+
+
+def _char_grams(text, n):
+    s = normalize(text)
+    return {s[i:i + n] for i in range(max(1, len(s) - n + 1))}
+
+
+def _word_grams(text, n):
+    w = normalize(text).split()
+    return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def near_duplicates(processed, rule=None):
+    """{"rule", "counts", "pairs"}: every (training problem, evaluation problem) pair that meets the similarity part of
+    the rule, with its Jaccard, shared-13-gram flag and gold equality; "dropped" = training ids of pairs with equal
+    gold. Counts per training source: problems sharing a 13-gram with an evaluation question, problems with Jaccard
+    >= the threshold, and problems dropped."""
+    from collections import Counter, defaultdict
+    from .scoring import answer_equal
+    rule = dict(NEAR_DUP, **(rule or {}))
+    n, thr, w = rule["char_ngram"], rule["jaccard"], rule["word_ngram"]
+    ev = [(name, r) for name, rows in processed["eval"].items() for r in rows]
+    ev_grams = [_char_grams(r["question"], n) for _, r in ev]
+    inverted, words = defaultdict(list), defaultdict(set)
+    for k, (_, r) in enumerate(ev):
+        for g in ev_grams[k]:
+            inverted[g].append(k)
+        for g in _word_grams(r["question"], w):
+            words[g].add(k)
+    pairs, counts = [], {}
+    for source, rows in processed["train"].items():
+        c13, cj, dropped = set(), set(), set()
+        for r in rows:
+            grams = _char_grams(r["question"], n)
+            shared = Counter()
+            for g in grams:
+                for k in inverted.get(g, ()):
+                    shared[k] += 1
+            jac = {k: v / (len(grams) + len(ev_grams[k]) - v) for k, v in shared.items()}
+            by_words = set()
+            for g in _word_grams(r["question"], w):
+                by_words |= words.get(g, set())
+            hits = {k for k, v in jac.items() if v >= thr} | by_words
+            for k in sorted(hits):
+                e = ev[k][1]
+                same = bool(answer_equal(e["gold"], r["gold"]) or answer_equal(r["gold"], e["gold"]))
+                pairs.append({"train": r["id"], "eval": e["id"], "jaccard": round(jac.get(k, 0.), 4),
+                              "shared_word_ngram": k in by_words, "same_gold": same})
+                (c13 if k in by_words else set()).add(r["id"])
+                if jac.get(k, 0.) >= thr:
+                    cj.add(r["id"])
+                if same:
+                    dropped.add(r["id"])
+        counts[source] = {"training_problems": len(rows), f"share_word_{w}gram": len(c13),
+                          f"char_{n}gram_jaccard_ge_{thr}": len(cj), "dropped_same_gold": len(dropped)}
+    return {"rule": rule, "counts": counts, "pairs": pairs,
+            "dropped": sorted({p["train"] for p in pairs if p["same_gold"]})}
+
+
+def write_near_duplicates(out_dir):
+    """data/processed/near_duplicates.json from processed.json, and its counts and sha256 in manifest.json."""
+    out_dir = Path(out_dir)
+    record = near_duplicates(read_json(out_dir / "processed.json"))
+    record["built"] = now()
+    write_json(out_dir / "near_duplicates.json", record)
+    manifest = read_json(out_dir / "manifest.json")
+    manifest["near_duplicates"] = {"file": "near_duplicates.json", "sha256": sha256_file(out_dir / "near_duplicates.json"),
+                                   "rule": record["rule"], "counts": record["counts"], "dropped": record["dropped"]}
+    write_json(out_dir / "manifest.json", manifest)
+    return record
+
+
 class Dataset:
-    def __init__(self, processed, *, cfg):
+    def __init__(self, processed, *, cfg, near_dups=None):
         self.processed = processed
         self.cfg = cfg
+        self.near_dups = near_dups      # data/processed/near_duplicates.json (None: no near-duplicate list)
         self.items = {}
         for rows in processed["train"].values():
             for r in rows:
@@ -199,7 +281,8 @@ class Dataset:
 
     @classmethod
     def load(cls, path, *, cfg):
-        return cls(read_json(path), cfg=cfg)
+        near = Path(path).with_name("near_duplicates.json")
+        return cls(read_json(path), cfg=cfg, near_dups=read_json(near) if near.exists() else None)
 
     def eval_set(self, name, limit=None):
         rows = self.processed["eval"][name]
@@ -217,12 +300,15 @@ class Dataset:
             rows = [r for r in rows if r.get("level") in set(spec["levels"])]
         evals = self.eval_questions()
         overlap = sorted(r["id"] for r in rows if normalize(r["question"]) in evals)
-        ids = [r["id"] for r in rows if r["id"] not in set(overlap)]
+        listed = set((self.near_dups or {}).get("dropped", ()))
+        near = sorted(r["id"] for r in rows if r["id"] in listed and r["id"] not in set(overlap))
+        ids = [r["id"] for r in rows if r["id"] not in set(overlap) and r["id"] not in set(near)]
         size = spec.get("pool_size")
         if size and size < len(ids):
             ids = draw(ids, size, spec.get("pool_seed", 20261202), "pool", task)
         return ids, {"source": spec["source"], "levels": spec.get("levels"), "candidates": len(rows),
-                     "dropped_overlap": overlap, "size": len(ids), "ids_sha256": sha256_json(ids)}
+                     "dropped_overlap": overlap, "dropped_near_duplicate": near,
+                     "near_duplicate_list": self.near_dups is not None, "size": len(ids), "ids_sha256": sha256_json(ids)}
 
     def problem(self, pid):
         return self.items[pid]

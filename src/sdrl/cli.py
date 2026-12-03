@@ -10,6 +10,7 @@
                         generators, reward curves, GPU hours, failures
   prompts               print the prompt templates
   data build            download the pinned sources and write data/processed (development only; the result is committed)
+  data near-duplicates  recompute data/processed/near_duplicates.json and its manifest entry from processed.json
 """
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ def main(argv=None):
     rep.add_argument("--out", required=True)
     sub.add_parser("prompts")
     data = sub.add_parser("data")
-    data.add_argument("action", choices=["build"])
+    data.add_argument("action", choices=["build", "near-duplicates"])
     data.add_argument("--cache", default="data/cache")
     args = parser.parse_args(argv)
 
@@ -64,9 +65,13 @@ def main(argv=None):
         print(json.dumps(all_prompts(), indent=1, ensure_ascii=False))
         return
     if args.command == "data":
-        from .data import build, build_calibration
-        print(json.dumps(build(os.path.join(args.root, "data", "processed"), args.cache)["counts"], indent=1))
-        print("calibration problems:", build_calibration(os.path.join(args.root, "data"), args.cache))
+        from .data import build, build_calibration, write_near_duplicates
+        out = os.path.join(args.root, "data", "processed")
+        if args.action == "build":
+            print(json.dumps(build(out, args.cache)["counts"], indent=1))
+            print("calibration problems:", build_calibration(os.path.join(args.root, "data"), args.cache))
+        record = write_near_duplicates(out)
+        print(json.dumps({"near_duplicates": record["counts"], "dropped": record["dropped"]}, indent=1))
         return
     from .grid import Context, load_config
     from .lease import Leases
