@@ -15,3 +15,21 @@ def test_local_copy(tmp_path, monkeypatch):
     assert models.local("Qwen/Qwen3-14B") is None and models.where("Qwen/Qwen3-14B") == "Qwen/Qwen3-14B"
     monkeypatch.delenv("SDRL_LOCAL_MODELS")
     assert models.local("Qwen/Qwen2.5-7B-Instruct") is None
+
+
+def test_status_models(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from sdrl import status
+    from sdrl.grid import load_config
+    from pathlib import Path
+    cfg = load_config(str(Path(__file__).resolve().parents[1] / "configs" / "main.json"))
+    d = tmp_path / "Qwen2.5-7B-Instruct"
+    d.mkdir()
+    (d / "config.json").write_text("{}")
+    (d / "model.safetensors").write_text("")
+    monkeypatch.setenv("SDRL_LOCAL_MODELS", str(tmp_path))
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    text = "\n".join(status.strip(x) for x in status.model_lines(SimpleNamespace(cfg=cfg), 200))
+    assert "Qwen/Qwen2.5-7B-Instruct" in text and "cluster copy" in text
+    assert "Dream-org/Dream-v0-Instruct-7B" in text and "MISSING" in text
+    assert str(tmp_path / "Dream-v0-Instruct-7B") in text

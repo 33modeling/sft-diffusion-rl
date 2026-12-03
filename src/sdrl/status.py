@@ -911,6 +911,39 @@ def pilot_lines(model, ctx, width):
     return out
 
 
+def model_lines(ctx, width):
+    """Every model the run needs and where it comes from: a cluster copy (/group-volume/models/<name>), a finished
+    download, a download in progress, or missing (needs a download: copy it to /group-volume/models/<name>, or the
+    prefetch of bash scripts/run.sh fetches it)."""
+    if ctx is None:
+        return []
+    from . import models
+    c = ctx.cfg
+    need = [c["generators"]["diffusion"]["model"], c["generators"]["ar"]["model"], c["judge"]["model"]]
+    need += [s["student"] for s in c["studies"]] + [c["eval"]["embedding_model"]]
+    flowing = {r.get("repo"): r for r in models.downloads()}
+    out, missing = [paint(" models", "head")], []
+    for repo in dict.fromkeys(need):
+        copy = models.local(repo)
+        if copy:
+            out.append(paint(clip(f"   {repo:<34} cluster copy {copy}", width), "ok"))
+        elif models.ready(repo):
+            out.append(paint(clip(f"   {repo:<34} downloaded (revision {models.ready(repo)[:12]})", width), "ok"))
+        elif repo in flowing:
+            r = flowing[repo]
+            out.append(paint(clip(f"   {repo:<34} downloading {r.get('gb', 0):.1f} / {r.get('total_gb') or 0:.1f} GB "
+                                  f"on {short_host(r.get('host', '?'))}", width), "warn"))
+        else:
+            missing.append(repo)
+            out.append(paint(clip(f"   {repo:<34} MISSING: needs a download", width), "bad"))
+    if missing:
+        root = os.environ.get("SDRL_LOCAL_MODELS") or "/group-volume/models"
+        for part in wrap("   to skip the download, put them at " + ", ".join(f"{root}/{m.split('/')[-1]}"
+                                                                          for m in missing), width, "     "):
+            out.append(paint(part, "bad"))
+    return out
+
+
 def health_lines(model, width, root):
     """Things that stop or slow the run before they show up as failures: old code on a node, unreadable queue
     records, little disk left, GPU memory close to 80 GB, tasks without progress, repeated failures."""
@@ -1039,6 +1072,8 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
                f" · {pct}% of the planned GPU-hours done · "
                f"{sum(m['hours'] * m.get('gpus', 1) for m in model['measured']):.0f} GPU-h measured so far")
     out.append("")
+
+    out += model_lines(ctx, width) + ([""] if ctx is not None else [])
 
     # 2. stages
     out.append(paint(" stages", "head"))
