@@ -139,10 +139,51 @@ def _fix_a_slash_b(string):
     return "\\frac{" + str(a) + "}{" + str(b) + "}" if string == f"{a}/{b}" else string
 
 
+# Unit tails (fix before any run, 2026-12-03): Hendrycks' _remove_right_units cut everything after "\\text{ ", so
+# "5 \\text{ and } 6" became "5"; the number-with-unit rule took any letters after a number, so "2i", "2 i", "2n" and
+# "5x" counted as 2 or 5. A tail now counts as a unit only when every word of it is a unit-like word: inside
+# \\text{}, \\mbox{}, \\mathrm{} (any letters word), or as plain text (a known unit, or a word of >= 3 letters); a
+# word in UNIT_STOP (connectives, the imaginary unit i, Euler's e, pi, operators) never counts, and a plain tail of
+# one or two letters that is not a known unit (a variable: "n", "x", "xy") never counts.
+UNIT_STOP = {"and", "or", "to", "of", "i", "e", "pi", "sqrt", "cdot", "times", "plus", "minus", "over", "dfrac",
+             "frac", "tfrac", "ldots", "dots", "cdots"}
+SHORT_UNITS = {"cm", "mm", "km", "kg", "mg", "lb", "lbs", "oz", "ft", "yd", "mi", "mph", "hr", "hrs", "ml", "sq", "m2",
+               "am", "pm"}
+UNIT_WORDS_RE = re.compile(r"[A-Za-z][A-Za-z .]*")
+TEXT_UNIT_RE = re.compile(r"\\(?:text|textbf|mbox|mathrm)\s*\{([^{}]*)\}(?:\^\{?[23]\}?)?")
+
+
+def unit_words_ok(words, *, plain):
+    words = [w for w in words.replace(".", " ").split() if w]
+    if not words:
+        return False
+    for w in words:
+        low = w.lower()
+        if low in UNIT_STOP:
+            return False
+        if plain and len(w) < 3 and low not in SHORT_UNITS:
+            return False
+    return True
+
+
+def unit_tail(tail):
+    """True when `tail` (the text after a number) is a unit: \\text{cm}, \\mbox{ inches}^2, "dollars", "cm"."""
+    t = tail.strip().rstrip(".").strip()
+    if not t:
+        return True
+    m = TEXT_UNIT_RE.fullmatch(t)
+    if m:
+        return bool(UNIT_WORDS_RE.fullmatch(m.group(1).strip())) and unit_words_ok(m.group(1), plain=False)
+    t = re.sub(r"\^\{?[23]\}?$", "", t)
+    return bool(UNIT_WORDS_RE.fullmatch(t)) and unit_words_ok(t, plain=True)
+
+
 def _remove_right_units(string):
+    """Hendrycks' rule ("<value>\\text{ <unit>}" -> "<value>"), only when the text group is a unit (unit_tail)."""
     if "\\text{ " in string:
         splits = string.split("\\text{ ")
-        return splits[0] if len(splits) == 2 else string
+        if len(splits) == 2 and unit_tail("\\text{ " + splits[1]):
+            return splits[0]
     return string
 
 
@@ -285,12 +326,12 @@ def numeric_gold(gold):
         return False
 
 
-UNIT_NUMBER_RE = re.compile(r"^\$?\s*(" + NUMBER_RE.pattern + r")\s*(?:[A-Za-z][A-Za-z ]*)?\.?$")
+UNIT_NUMBER_RE = re.compile(r"^\$?\s*(" + NUMBER_RE.pattern + r")(.*)$", re.S)
 
 
 def answer_value(answer):
-    """Fraction of an answer that is a number ("18", "$1,000", "0.5", "\\frac{1}{2}", "18 dollars"), else None.
-    "2\\sqrt{3}" is not a number (its first digit is not its value)."""
+    """Fraction of an answer that is a number ("18", "$1,000", "0.5", "\\frac{1}{2}", "18 dollars", "5\\text{ cm}"),
+    else None. "2\\sqrt{3}", "2i", "5x" and "5 \\text{ and } 6" are not numbers (unit_tail)."""
     if answer is None:
         return None
     a = clean_answer(unicodedata.normalize("NFKC", answer)).replace("\\$", "$").replace("\\%", "").replace("%", "")
@@ -298,7 +339,7 @@ def answer_value(answer):
     if value is not None:
         return value
     match = UNIT_NUMBER_RE.match(a.strip())
-    if match:
+    if match and unit_tail(match.group(2)):
         return gsm8k_value(match.group(1))
     return None
 
