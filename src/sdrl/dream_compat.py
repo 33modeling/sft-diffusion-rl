@@ -29,9 +29,43 @@ import copy
 import sys
 
 
+_OLD_API = ("rope_config_validation", "RotaryEmbeddingConfigMixin", "standardize_rope_params", "use_return_dict")
+
+
+def quiet_old_api():
+    """Dream's remote code uses names transformers 5.x deprecated (rope_config_validation, use_return_dict, RoPE
+    parameters not standardized). They still work; the messages (one per call, per worker) are dropped so the worker
+    logs stay readable."""
+    import logging
+    import warnings
+    for word in _OLD_API:
+        warnings.filterwarnings("ignore", message=f".*{word}.*")
+
+    class Drop(logging.Filter):
+        def filter(self, record):
+            try:
+                text = record.getMessage()
+            except Exception:
+                return True
+            return not any(word in text for word in _OLD_API)
+    for name in ("transformers", "transformers.modeling_rope_utils", "transformers.configuration_utils",
+                 "transformers.modeling_utils"):
+        logger = logging.getLogger(name)
+        if not any(type(f).__name__ == "Drop" for f in logger.filters):
+            logger.addFilter(Drop())
+        for handler in logger.handlers:
+            if not any(type(f).__name__ == "Drop" for f in handler.filters):
+                handler.addFilter(Drop())
+
+
 def patch_rope():
     import torch
+    quiet_old_api()
     from transformers import modeling_rope_utils as m
+    # Dream's remote configuration code imports rope_config_validation, which transformers 5.x deprecated ("its
+    # functionality has been moved to RotaryEmbeddingConfigMixin") and later versions remove; Dream's config is plain
+    # default RoPE, so a no-op keeps the import working on every version and silences the message.
+    m.rope_config_validation = lambda *args, **kwargs: None
     if "default" in m.ROPE_INIT_FUNCTIONS:
         return False
 

@@ -33,3 +33,31 @@ def test_status_models(tmp_path, monkeypatch):
     assert "Qwen/Qwen2.5-7B-Instruct" in text and "cluster copy" in text
     assert "Dream-org/Dream-v0-Instruct-7B" in text and "MISSING" in text
     assert str(tmp_path / "Dream-v0-Instruct-7B") in text
+
+
+def test_rope_validation_noop():
+    import warnings
+    from transformers import modeling_rope_utils as m
+    from sdrl import dream_compat
+    dream_compat.patch_rope()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert m.rope_config_validation(object()) is None
+    assert "default" in m.ROPE_INIT_FUNCTIONS
+
+
+def test_old_api_messages_dropped(caplog):
+    import logging
+    import warnings
+    from sdrl import dream_compat
+    dream_compat.quiet_old_api()
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("default")
+        dream_compat.quiet_old_api()
+        warnings.warn("`use_return_dict` is deprecated! Use `return_dict` instead!", FutureWarning)
+        warnings.warn("You can call self.standardize_rope_params() in the meantime", FutureWarning)
+        warnings.warn("something else", UserWarning)
+    assert [str(w.message) for w in seen] == ["something else"]
+    log = logging.getLogger("transformers.configuration_utils")
+    record = log.makeRecord(log.name, logging.WARNING, "x", 1, "`use_return_dict` is deprecated!", (), None)
+    assert not log.filter(record)
