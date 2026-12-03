@@ -277,8 +277,32 @@ def record_pin(repo, revision):
             pass
 
 
+def local(repo):
+    """Directory of a copy of `repo` already on the cluster, or None: <root>/<name>, <root>/<org>/<name> or
+    <root>/<org>--<name> with a config.json and weights, root = SDRL_LOCAL_MODELS (run.sh: /group-volume/models).
+    Such a copy is used as it is (no download, no revision check)."""
+    root = os.environ.get("SDRL_LOCAL_MODELS")
+    if not root or not is_hub_id(repo):
+        return None
+    org, name = repo.split("/", 1)
+    for d in (Path(root) / name, Path(root) / org / name, Path(root) / f"{org}--{name}"):
+        try:
+            if (d / "config.json").is_file() and (any(d.glob("*.safetensors")) or any(d.glob("*.bin"))):
+                return str(d)
+        except OSError:
+            pass
+    return None
+
+
+def where(repo):
+    """What to pass to from_pretrained: the cluster copy when there is one, else the hub id."""
+    return local(repo) or repo
+
+
 def ensure(repo, revision=None, *, log=print):
-    """Revision to load `repo` at; downloads it first when missing (SDRL_FETCH=1 only)."""
+    """Revision to load `repo` at (None for a cluster copy); downloads it first when missing (SDRL_FETCH=1 only)."""
+    if local(repo):
+        return None
     if not enabled() or not is_hub_id(repo):
         return revision
     done = ready(repo)
@@ -315,6 +339,9 @@ if __name__ == "__main__":   # prefetch: python -m sdrl.models <repo>... (in the
     while left:
         busy = []
         for repo in left:
+            if local(repo):
+                log(f"{repo}: using {local(repo)} (no download)")
+                continue
             try:
                 download(repo, log=log)
             except ModelWait as e:

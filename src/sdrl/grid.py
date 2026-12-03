@@ -39,6 +39,7 @@ from pathlib import Path
 import shutil
 import time
 
+from . import models
 from .util import model_size, read_json, sha256_file, shuffled, stable_seed, tag, write_json, write_jsonl
 
 PAIR = "sdrl"
@@ -179,7 +180,7 @@ class Context:
             self._gc()
             rev = self.revision(model)
             self.report(stage="loading")
-            self._runtime[key] = load(kind, model, settings, lora_cfg=lora_cfg, adapter_seed=adapter_seed,
+            self._runtime[key] = load(kind, models.where(model), settings, lora_cfg=lora_cfg, adapter_seed=adapter_seed,
                                       revision=rev, gpus=gpus, chat=chat, task=task_name)
         rt = self._runtime[key]
         rt.on_batch = lambda done, total: self.report(stage="sampling", done=done, total=total)
@@ -191,7 +192,7 @@ class Context:
             name = self.cfg["eval"]["embedding_model"]
             rev = self.revision(name)
             import torch
-            self._embedder = Embedder(name, revision=rev, local_files_only=self.cfg["runtime"].get("local_files_only", True),
+            self._embedder = Embedder(models.where(name), revision=rev, local_files_only=self.cfg["runtime"].get("local_files_only", True),
                                       device="cuda" if torch.cuda.is_available() and self.cfg["runtime"]["device"] != "cpu"
                                       else "cpu")
         return self._embedder
@@ -497,7 +498,7 @@ def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=()):
         names = [n for n in t["params"].get("models", ()) if models.is_hub_id(n)]
         for n in names:
             if n not in have:
-                have[n] = models.ready(n) is not None
+                have[n] = models.local(n) is not None or models.ready(n) is not None
         return not all(have[n] for n in names)
 
     best = {}
@@ -787,7 +788,7 @@ def run_gen_sft(ctx, t, out):
     fits = {}
     for g, G in cfg["generators"].items():
         tok = rt.tokenizer if g == p["generator"] else AutoTokenizer.from_pretrained(
-            G["model"], revision=ctx.revision(G["model"]), local_files_only=cfg["runtime"].get("local_files_only", True),
+            models.where(G["model"]), revision=ctx.revision(G["model"]), local_files_only=cfg["runtime"].get("local_files_only", True),
             trust_remote_code=G["kind"] == "diffusion")
         fits[g] = {pid: len(tok.encode(ctx.dataset.problem(pid)["solution"], add_special_tokens=False)) + 1 <= length
                    for pid in ids}

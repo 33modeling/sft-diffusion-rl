@@ -40,6 +40,7 @@ export HOME=$RT/home TMPDIR=$RT/tmp XDG_CACHE_HOME=$RT/cache PIP_CACHE_DIR=$RT/c
 SHARED_HF=${SDRL_SHARED_HF:-$GV/data/hf_home}
 if [ -d "$SHARED_HF" ] && [ -w "$SHARED_HF" ]; then export HF_HOME=$SHARED_HF; else export HF_HOME=$WORK/hf; fi
 export HF_HUB_CACHE=$HF_HOME/hub HF_MODULES_CACHE=$RT/cache/hf_modules HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}
+export SDRL_LOCAL_MODELS=${SDRL_LOCAL_MODELS:-$GV/models}   # cluster copies (/group-volume/models/<name>) are used, not downloaded
 export SDRL_FETCH=1   # a task downloads a missing model itself (src/sdrl/models.py)
 export HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4} MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
