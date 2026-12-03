@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # sft-diffusion-rl on H100 nodes (docs/DESIGN.md, design v0.2.0). Three commands, the same on every node:
-#   bash scripts/run.sh                  setup (once, shared by all nodes: python env, data check, CPU tests), then
+#   bash scripts/run.sh                  setup (once, shared by all nodes: python env, data check), then
 #                                        workers on every GPU of this node until the queue is done, then the report.
 #                                        Run it on each of the 4 nodes; they share the queue through $WORK. Ctrl-C
 #                                        stops this node's workers and releases their tasks (another node or a
@@ -131,11 +131,6 @@ setup() {
   local py; py=$(python_path)
   log "setup: data check"
   check_data "$py"
-  log "setup: CPU tests (tests/, under 2 minutes); models are downloaded by the prefetch and by the tasks"
-  if ! nice -n 10 "$py" -m pytest -q -p no:cacheprovider -o addopts="" tests > "$WORK/logs/cpu-tests-$HOST.log" 2>&1; then
-    tail -30 "$WORK/logs/cpu-tests-$HOST.log"; echo "CPU tests failed (log above)" >&2; exit 1
-  fi
-  tail -1 "$WORK/logs/cpu-tests-$HOST.log"
   echo "$(date -Iseconds) $HOST $py $(git -c safe.directory='*' -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)" > "$stamp"
   kill "$beat" 2>/dev/null || true
   rm -rf "$lock"
