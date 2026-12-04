@@ -359,7 +359,8 @@ def build_queue(ctx):
                             hours=e["generator_sft_per_1000_sequences"][g][tn] * updates
                             * cfg["generator_sft"]["sequences_per_update"] / 1000,
                             gpus=int(cfg["generator_sft"].get("gpus", 1)), generator=g, task=tn,
-                            models=[G[g]["model"]]))
+                            # both generators: run_gen_sft also reads the other one's tokenizer
+                            models=[G[g]["model"]] + [G[x]["model"] for x in GENERATORS if x != g]))
     # ---- pilot
     pt = P["task"]
     first, failed = pilot_state(ctx)
@@ -444,10 +445,13 @@ def build_queue(ctx):
         if tracked(cfg, st["name"]):
             snaps = len(track_steps(cfg))
             tprob = len(track_ids(ctx, eval_set))
-            out.append(task(f"{rid}/track", "track", "track", deps=[rid], hours=per_resp * tprob * T["samples"] * snaps,
+            # the final snapshot reuses the rows of {rid}/eval (same adapter, seeds, sampler): one snapshot fewer
+            out.append(task(f"{rid}/track", "track", "track", deps=[rid, f"{rid}/eval"],
+                            hours=per_resp * tprob * T["samples"] * (snaps - 1),
                             phase="track", **{**common, "models": [student, E["embedding_model"]]}))
             if track_judged(cfg, st["name"]):
-                out.append(task(f"{rid}/track/judge", "track", "judge", deps=[f"{rid}/track"],
+                reuse = [f"{rid}/eval/judge"] if st["name"] in J["after_rl_studies"] else []
+                out.append(task(f"{rid}/track/judge", "track", "judge", deps=[f"{rid}/track"] + reuse,
                                 hours=judge_hours(cfg, snaps * tprob * jpairs), on="track", of=f"{rid}/track",
                                 phase="track", **{**common, "models": [J["model"]]}))
     return out
@@ -575,8 +579,36 @@ def run_queue(ctx, *, max_tasks=None, log=print, stop_file=None, leases=None, wa
         leases.beat_worker("stopped", gpus=gpus)
 
 
+DEVICE_ERRORS = ("CUDA error", "device-side assert", "cudaError", "CUBLAS_STATUS", "CUDNN_STATUS", "NCCL", "ECC",
+                 "Xid", "uncorrectable", "GPU is lost")
+
+
+def device_error(error):
+    """The exception text names a GPU / driver fault (not a bug or a missing file shared by many tasks)."""
+    text = f"{type(error).__name__}: {error}"
+    return any(k in text for k in DEVICE_ERRORS)
+
+
+def device_check():
+    """None when every visible GPU runs a small matmul to the expected value (or there is no GPU), else the error."""
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return None
+        for k in range(torch.cuda.device_count()):
+            a = torch.ones(256, 256, device=f"cuda:{k}")
+            value = float((a @ a).sum())
+            torch.cuda.synchronize(k)
+            if value != 256. ** 3:
+                return f"cuda:{k} matmul gave {value}"
+        return None
+    except Exception as error:  # noqa: BLE001 - any failure here is a device problem
+        return f"{type(error).__name__}: {error}"
+
+
 def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_streak):
     finished, streak, skip, avoid, failed_families = 0, 0, set(), set(), set()
+    device_seen = False
     ctx.log = log
     while max_tasks is None or finished < max_tasks:
         if stop_file and Path(stop_file).exists():
@@ -648,17 +680,30 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
             avoid.add(family(t))          # other kinds of tasks first; this family is retried only when idle
             streak += 1
             failed_families.add(family(t))
+            device_seen = device_seen or device_error(error)
             if streak >= max_streak and len(failed_families) >= max_streak:
-                # consecutive failures in different families: this GPU / process is broken, not one cell
-                log(f"stopping this worker: {streak} failures in a row in {len(failed_families)} different kinds "
-                    "of task (broken GPU or environment? details: runs/.failures/)")
-                break
+                # consecutive failures in different families. Without --wait: stop. With --wait, stop only when
+                # the GPU is at fault (a device error text or a failed device check); one shared cause (embedder,
+                # judge, a bug in eval code) only stops the failing tasks (max_failures), later work still comes.
+                broken = None if wait and not device_seen else "device error"
+                if wait and broken is None:
+                    broken = device_check()
+                if not wait or broken:
+                    log(f"stopping this worker: {streak} failures in a row in {len(failed_families)} different kinds "
+                        f"of task ({broken or 'broken GPU or environment?'}; details: runs/.failures/)")
+                    break
+                log(f"{streak} failures in a row in {len(failed_families)} kinds of task, no device error and the "
+                    f"GPU check passes: a shared cause, not this GPU; waiting {poll:.0f} s and going on "
+                    "(details: runs/.failures/)")
+                streak, device_seen = 0, False
+                failed_families.clear()
+                time.sleep(poll)
             continue
         finally:
             if lease is not None:
                 lease.release()
             ctx.lease = None
-        streak = 0
+        streak, device_seen = 0, False
         failed_families.clear()
         avoid.discard(family(t))
         skip.clear()
@@ -779,17 +824,19 @@ def run_gen_sft(ctx, t, out):
     from .train import SFTRun
     p, cfg = t["params"], ctx.cfg
     S = cfg["generator_sft"]
+    # The other generator's tokenizer first: a wait for (or download of) that model happens before the 7B load
+    from transformers import AutoTokenizer
+    others = {g: AutoTokenizer.from_pretrained(
+        models.where(G["model"]), revision=ctx.revision(G["model"]), local_files_only=cfg["runtime"].get("local_files_only", True),
+        trust_remote_code=G["kind"] == "diffusion") for g, G in cfg["generators"].items() if g != p["generator"]}
     rt = generator_runtime(ctx, p["generator"], p["task"])
     length = gen_length(cfg, p["task"])
     ids, _ = ctx.pool(p["task"])
     # The same examples for both generators: a problem is used when its reference (+ end token) fits the generation
     # length under the tokenizers of BOTH generators (Dream decodes exactly that many positions).
-    from transformers import AutoTokenizer
     fits = {}
     for g, G in cfg["generators"].items():
-        tok = rt.tokenizer if g == p["generator"] else AutoTokenizer.from_pretrained(
-            models.where(G["model"]), revision=ctx.revision(G["model"]), local_files_only=cfg["runtime"].get("local_files_only", True),
-            trust_remote_code=G["kind"] == "diffusion")
+        tok = rt.tokenizer if g == p["generator"] else others[g]
         fits[g] = {pid: len(tok.encode(ctx.dataset.problem(pid)["solution"], add_special_tokens=False)) + 1 <= length
                    for pid in ids}
     rows, dropped = [], 0
@@ -830,8 +877,10 @@ def load_generator(ctx, g, tn):
 
 
 def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed_name, n, gen_seed):
-    """Samples of one shard from a fine-tuned generator under `settings` (pilot setting or main source). AR uses vLLM
-    on a merged copy when importable (generators.ar.engine auto), else transformers. Returns (rows, engine, s)."""
+    """Samples of one shard from a fine-tuned generator under `settings` (pilot setting or main source). Both
+    generators sample with transformers and the unmerged float32 adapter (generators.ar.engine "hf", the default),
+    so the cached runtime is reused across shards. engine "vllm" (opt-in) serves a float32 merged copy per shard:
+    slow (a merge, a save and a vLLM start per shard), kept for checks only. Returns (rows, engine, s)."""
     from .measure import VLLMEngine, generate_shard
     cfg = ctx.cfg
     G = cfg["generators"][generator]
@@ -841,13 +890,11 @@ def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed
     if G["kind"] == "diffusion":
         settings["steps"] = int(round(length * G.get("steps_per_token", 1)))
     engine, call = "hf", None
-    if G["kind"] == "ar" and G.get("engine", "auto") in ("auto", "vllm"):
-        try:
-            import vllm  # noqa: F401
-            engine = "vllm"
-        except ImportError:
-            if G.get("engine") == "vllm":
-                raise
+    if G["kind"] == "ar" and G.get("engine", "hf") not in ("hf", "vllm"):
+        raise ValueError(f"generators.{generator}.engine must be 'hf' or 'vllm', not {G.get('engine')!r}")
+    if G["kind"] == "ar" and G.get("engine", "hf") == "vllm":
+        import vllm  # noqa: F401
+        engine = "vllm"
     if engine == "vllm":
         from .runtime import merged_copy
         merged = merged_copy(rt, out / "merged")
@@ -940,6 +987,12 @@ def run_judge(ctx, t, out):
     J = cfg["judge"]
     judge = make_judge(ctx)
     cache = Cache(out / "judgments.jsonl")
+    reused = 0
+    for dep in [d for d in t["deps"] if p["on"] == "track" and d.endswith("/eval/judge")]:
+        # the final evaluation's judge: identical pairs (the final snapshot) are not judged twice
+        shared = Cache(ctx.runs / PAIR / dep / "judgments.jsonl")
+        reused += sum(k not in cache.data for k in shared.data)
+        cache.data = {**shared.data, **cache.data}
     model = getattr(judge, "name", J["model"])
     if p["on"] == "calibration":
         return run_calibration(ctx, judge, cache, model, out)
@@ -971,7 +1024,7 @@ def run_judge(ctx, t, out):
     head = result.get("final") or result.get("pilot") or {}
     return {"on": p["on"], "judge": model, "prompt_version": __import__("sdrl.judge", fromlist=["x"]).PROMPT_VERSION,
             "approaches": head.get("approaches"), "problems": head.get("problems"), "sets": result,
-            "judged_pairs": len(cache.data), "clusters_sha256": sha256_file(out / "clusters.json"),
+            "judged_pairs": len(cache.data) - reused, "reused_pairs": reused, "clusters_sha256": sha256_file(out / "clusters.json"),
             **{k: p[k] for k in ("key", "study", "condition", "seed", "phase") if k in p}}
 
 
@@ -1307,8 +1360,10 @@ def run_eval(ctx, t, out):
 def run_track(ctx, t, out):
     """Held-out tracking: every snapshot of a GRPO run (every track.every updates) and its final adapter, on the
     tracking subset (first track.problems judge-subset problems, track.samples samples, evaluation sampler and seeds).
-    These are fixed held-out evaluations, kept apart from the training-batch rewards of the GRPO summary."""
-    from .measure import evaluate
+    These are fixed held-out evaluations, kept apart from the training-batch rewards of the GRPO summary. The final
+    adapter is not sampled again: its snapshot is the subset (tracking problems, j < track.samples) of the rows of
+    the final evaluation {run}/eval, which drew exactly these samples (source "eval" in the snapshot)."""
+    from .measure import evaluate, read_rows, reuse_rows
     from .train import load_adapter
     p, cfg = t["params"], ctx.cfg
     E, T = cfg["eval"], cfg["track"]
@@ -1322,6 +1377,18 @@ def run_track(ctx, t, out):
                                                   "sha256": done["adapter_sha256"], "final": True}]
     for snap in points:
         name = f"u{snap['step']}"
+        final_eval = f"{t['deps'][0]}/eval" if snap.get("final") and len(t["deps"]) > 1 else None
+        if final_eval and not (out / f"{name}.json").exists():
+            ev = ctx.complete(final_eval)
+            if ev.get("policy_hash") not in (None, done.get("final_policy_hash")):
+                raise ValueError(f"{final_eval} evaluated another policy than {t['deps'][0]}")
+            reuse_rows(read_rows(ctx.runs / PAIR / final_eval / "eval.rows.jsonl.gz"), [x["id"] for x in problems],
+                       samples=T["samples"], pass1_samples=E["pass1_samples"], out_dir=out,
+                       rows_name=f"{name}.rows.jsonl.gz", summary_name=f"{name}.json", embedder=ctx.embedder(),
+                       n=S["ngram"], near_duplicate=S["near_duplicate"],
+                       meta={"snapshot": snap["step"], "source": final_eval, "eval_seed": E["eval_seed"],
+                             "set": set_name, "temperature": E["temperature"],
+                             "max_new_tokens": cfg["tasks"][p["task"]]["student_length"]})
         if not (out / f"{name}.json").exists():
             load_adapter(snap["adapter"], rt, sha256=snap["sha256"])
             evaluate(rt, problems, eval_seed=E["eval_seed"], set_name=set_name, samples=T["samples"],
@@ -1332,6 +1399,7 @@ def run_track(ctx, t, out):
         s = read_json(out / f"{name}.json")
         snaps.append({"step": snap["step"], "rows": f"{name}.rows.jsonl.gz", "pass@1": s["pass@1"],
                       "pass@k": s["pass@k"], "diversity": s["diversity"], "entropy": s.get("entropy"),
-                      "adapter_sha256": snap["sha256"], "final": bool(snap.get("final"))})
+                      "adapter_sha256": snap["sha256"], "final": bool(snap.get("final")),
+                      "source": "eval" if s.get("source") else "sampled"})
     return {"study": p["study"], "condition": p["condition"], "seed": p["seed"], "phase": "track",
             "problems": len(problems), "samples": T["samples"], "set": set_name, "snapshots": snaps}

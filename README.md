@@ -44,7 +44,7 @@ clears the failure records, so STOPPED tasks run again.
 - Code: this checkout (on the cluster: the `/user-volume` checkout, updated with `git pull` from the mirror).
 - Everything else: `$WORK = /group-volume/<user>/sft-diffusion-rl` (`runs/` = task outputs, `logs/` =
   per-GPU worker logs, prefetch log, CPU-test log, reports; `runtime/<user>/<host>/` = HOME, TMP and caches;
-  `model-revisions.json` = model commits pinned at first download). `runs` in the checkout is a link to
+  `model-revisions.json` = commits of models without a pin in `configs/h100.json`, recorded at first download). `runs` in the checkout is a link to
   `$WORK/runs`. Another WORK is refused unless `SDRL_ALLOW_ANY_WORK=1`.
 - Models: `/group-volume/data/hf_home` when it exists and is writable, else `$WORK/hf`; downloaded on demand
   through hf-mirror.com (huggingface.co as fallback), one node per model, pinned commits in `configs/h100.json`.

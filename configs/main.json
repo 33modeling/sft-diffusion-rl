@@ -17,7 +17,7 @@
  },
  "generators": {
   "diffusion": {"model": "Dream-org/Dream-v0-Instruct-7B", "kind": "diffusion", "steps_per_token": 1, "batch": 64},
-  "ar": {"model": "Qwen/Qwen2.5-7B-Instruct", "kind": "ar", "batch": 128, "engine": "auto"}
+  "ar": {"model": "Qwen/Qwen2.5-7B-Instruct", "kind": "ar", "batch": 128, "engine": "hf"}
  },
  "pilot": {"task": "math", "problems": 200, "samples": 16, "seed": 20261203, "shard_problems": 25,
            "diffusion": {"alg": ["origin", "entropy", "maskgit_plus"], "alg_temp": [

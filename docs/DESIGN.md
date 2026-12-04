@@ -136,8 +136,10 @@ Evaluation and exploratory measures:
 - Tracking (all four studies, every condition and seed): GRPO saves the adapter every 25 updates (u25 ... u175; the
   adapter after update 200 is adapter.pt) and its resume checkpoint on the same updates; `grpo/.../track` evaluates
   u25 ... u175 and the final adapter (8 points: 25, 50, ..., 200) on the first 100 judge-subset problems of the
-  study's evaluation set with 16 samples (T 0.6, evaluation seeds); `track/judge` counts approaches for the primary
-  study only. Two separate series are exported per run (runs/analysis/intermediate.jsonl, analysis.json
+  study's evaluation set with 16 samples (T 0.6, evaluation seeds); the final point (u200) is not sampled again but
+  taken from the rows of `grpo/.../eval` (same adapter, seeds and sampler: samples j < 16 of those problems; entropy
+  pooled from per-response sums), and `track/judge` reuses the judgments of `grpo/.../eval/judge`; `track/judge`
+  counts approaches for the primary study only. Two separate series are exported per run (runs/analysis/intermediate.jsonl, analysis.json
   "intermediate"): the training-batch reward of every update (mean 0/1 reward of the update's 16 x 8 rollouts on
   training problems) and the held-out tracking values (pass@1, pass@16) at the 8 points; missing points are listed as
   "not measured", never filled. `analysis.check_intermediate` verifies every arm, study and seed. Spearman

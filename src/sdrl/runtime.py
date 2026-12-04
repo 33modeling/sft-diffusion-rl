@@ -169,6 +169,7 @@ class ARRuntime(Base):
         stops = set(self.stop_ids)
         out = [None] * len(prompts)
         entropy_sum, entropy_tokens = 0., 0
+        row_entropy = [0.] * len(prompts)
         order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
         if prompts:
             batch_seqs = kv_batch_cap(network, device, max(map(len, prompts)) + max_new, batch_seqs)
@@ -198,6 +199,8 @@ class ARRuntime(Base):
                     logp = logits.log_softmax(-1)
                     entropy_sum += float(-(logp.exp() * logp).sum())
                     entropy_tokens += logits.shape[0]
+                    for r, h in zip(alive, (-(logp.exp() * logp)).sum(-1).tolist()):
+                        row_entropy[chunk[r]] += h
                 token = draw_tokens(logits, [generators[r] for r in alive], temperature, top_p)
                 keep = []
                 for k, (r, t) in enumerate(zip(alive, token.tolist())):
@@ -222,6 +225,8 @@ class ARRuntime(Base):
             del cache, logits
             for k, i in enumerate(chunk):
                 out[i] = {"response_ids": responses[k], "finished": finished[k]}
+                if self.track_entropy:   # summed over the response's tokens (pooled again by the track reuse)
+                    out[i]["entropy_sum"] = row_entropy[i]
             if self.on_batch is not None:
                 self.on_batch(start + len(chunk), len(order))
         self.last_entropy = entropy_sum / entropy_tokens if entropy_tokens else None
@@ -394,8 +399,21 @@ class DreamRuntime(Base):
                     "top_p": top_p, "alg": alg, "alg_temp": alg_temp}
         out = [None] * len(prompts)
         self.model.eval()
-        for start in range(0, len(prompts), batch_seqs):
-            index = list(range(start, min(len(prompts), start + batch_seqs)))
+        groups = [list(range(len(prompts)))]
+        if suffixes is not None:
+            if suffixes and max(map(len, suffixes)) >= max_new:
+                raise ValueError("infill suffix does not fit in the generation length")
+            # Dream's sampler unmasks mask_index.sum() / batch positions per step (a batch average). Rows with
+            # different suffix lengths have different numbers of masks: the shorter rows would run out and re-mask
+            # prompt / pad positions, the longer ones keep [MASK] (or NaN with alg_temp > 0). So every
+            # diffusion_generate call holds rows of one suffix length.
+            by = {}
+            for i in range(len(prompts)):
+                by.setdefault(len(suffixes[i]), []).append(i)
+            groups = list(by.values())
+        chunks = [g[s:s + batch_seqs] for g in groups for s in range(0, len(g), batch_seqs)]
+        finished_rows = 0
+        for index in chunks:
             rows = [prompts[i] for i in index]
             width = max(map(len, rows))
             ids = torch.tensor([[self.pad_id] * (width - len(p)) + list(p) for p in rows], device=self.device)
@@ -405,14 +423,16 @@ class DreamRuntime(Base):
             hook = {}
             if suffixes is not None:
                 tails = [list(suffixes[i]) for i in index]
-                if max(map(len, tails)) >= max_new:
-                    raise ValueError("infill suffix does not fit in the generation length")
 
                 def place(step, x, logits, tails=tails, width=width):
                     if step is None:
                         for k, tail in enumerate(tails):
                             if tail:
                                 x[k, width + max_new - len(tail):width + max_new] = torch.tensor(tail, device=x.device)
+                        left = (x[:, width:] == self.mask_id).sum(1)
+                        if bool((left != left[0]).any()):
+                            raise RuntimeError(f"infilling rows of one call hold different numbers of masks: "
+                                               f"{left.tolist()}")
                     return x
                 hook = {"generation_tokens_hook_func": place}
             result = self.model.diffusion_generate(ids, generation_config=config, attention_mask=mask, **hook)
@@ -421,26 +441,30 @@ class DreamRuntime(Base):
                 gen = sequences[k, width:].tolist()
                 if suffixes is not None:
                     tail = list(suffixes[i])
-                    body = infill_body(gen[:max_new - len(tail)], self.stop_ids,
-                                       {self.fill_id, self.pad_id, self.mask_id})
+                    body = infill_body(gen[:max_new - len(tail)], self.stop_ids, {self.fill_id, self.pad_id},
+                                       mask_id=self.mask_id)
                     out[i] = {"response_ids": body + tail, "body_ids": body, "finished": True}
                     continue
                 cut, finished = self.cut(gen)
                 out[i] = {"response_ids": cut, "finished": finished}
+            finished_rows += len(index)
             if self.on_batch is not None:
-                self.on_batch(index[-1] + 1, len(prompts))
+                self.on_batch(finished_rows, len(prompts))
         return out
 
 
-def infill_body(span, stop_ids, drop_ids=()):
+def infill_body(span, stop_ids, drop_ids=(), *, mask_id=None):
     """Body tokens of an answer-conditioned infilling sample: the body region up to (not including) its first end
-    token (EOS / <|im_end|>); pad and mask tokens before it are dropped. Text after a mid-body end token is not
-    joined to the text before it (fragments would merge into one solution)."""
+    token (EOS / <|im_end|>); `drop_ids` (pad) before it are dropped. Text after a mid-body end token is not
+    joined to the text before it (fragments would merge into one solution). A `mask_id` left in the body means the
+    sampler did not finish: an error, not a silently shortened body."""
     stops, drop = set(stop_ids), set(drop_ids) - set(stop_ids)
     body = []
     for t in span:
         if t in stops:
             break
+        if mask_id is not None and t == mask_id:
+            raise RuntimeError("[MASK] left in an infilling body (the sampler did not unmask every position)")
         if t not in drop:
             body.append(t)
     return body
@@ -465,17 +489,21 @@ def load(kind, name, settings, *, lora_cfg, adapter_seed, revision=None, gpus=1,
 
 
 def merged_copy(runtime, out_dir):
-    """Save the model with the LoRA update merged into the weights (for vLLM). Returns the directory."""
+    """Save the model with the LoRA update merged into the weights (for vLLM), in float32: a bf16 merge would round
+    away most of a small update (lora.FrozenLoRA). The runtime's model is moved to the CPU first (no second GPU
+    copy). Returns the directory."""
     import copy
     out_dir = Path(out_dir)
-    model = copy.deepcopy(runtime.model).cpu()
+    runtime.model.to("cpu")
+    model = copy.deepcopy(runtime.model).float()
     for name, module in list(model.named_modules()):
         if isinstance(module, lora.LoRALinear):
             with torch.no_grad():
                 delta = (module.lora_B.float() @ module.lora_A.float()) * module.scale
-                module.base.weight.add_(delta.to(module.base.weight.dtype))
+                module.base.weight.add_(delta)
             parent_name, child = name.rsplit(".", 1)
             setattr(model.get_submodule(parent_name), child, module.base)
+    model.config.torch_dtype = torch.float32
     model.save_pretrained(out_dir)
     runtime.tokenizer.save_pretrained(out_dir)
     return out_dir

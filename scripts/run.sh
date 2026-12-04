@@ -50,7 +50,8 @@ export SDRL_LOG_DIR=$WORK/logs
 PINS=$WORK/model-revisions.json
 export SDRL_PINS=$PINS
 [ -f "$PINS" ] || echo '{"model_revisions": {}}' > "$PINS"   # filled by the first download of each model
-CONFIG=configs/main.json,configs/h100.json,$PINS
+# committed pins (configs/h100.json) win; the pins file only fills models without one (written by first downloads)
+CONFIG=configs/main.json,$PINS,configs/h100.json
 log() { echo "$(date +%H:%M:%S) [$HOST] $*"; }
 
 # runs/ in the checkout must be the link to $WORK/runs (never a real directory: code only here)
@@ -81,8 +82,8 @@ setup_python() {
     py=$venv/bin/python
   fi
   "$py" -c "import torch, transformers; print('torch', torch.__version__, 'transformers', transformers.__version__)"
-  "$py" -c "import vllm; print('vllm', vllm.__version__, '(AR generation engine)')" 2>/dev/null \
-    || log "vllm not importable: the AR generator samples with transformers (src/sdrl/runtime.py)"
+  "$py" -c "import vllm; print('vllm', vllm.__version__, '(only used with generators.ar.engine \"vllm\")')" 2>/dev/null \
+    || log "vllm not importable (not needed: the AR generator samples with transformers, generators.ar.engine hf)"
   echo "$py" > "$WORK/.python"
 }
 
@@ -154,7 +155,14 @@ prefetch() {
 c = load_config('$CONFIG')
 order = [c['generators']['diffusion']['model'], c['generators']['ar']['model'], c['judge']['model']]
 order += [s['student'] for s in c['studies']] + [c['eval']['embedding_model']]
-print(' '.join(dict.fromkeys(order)))")
+pins = c.get('model_revisions', {})
+import json, sys
+seen = json.load(open('$PINS')).get('model_revisions', {})
+for m, r in seen.items():
+    if pins.get(m) and r != pins[m]:
+        print(f'note: $PINS has {m} at {r[:12]}, the committed pin is {pins[m][:12]}; the committed pin is used',
+              file=sys.stderr)
+print(' '.join(m + '=' + (pins.get(m) or '') for m in dict.fromkeys(order)))")
   ( exec setsid nice -n 10 ionice -c3 "$(python_path)" -m sdrl.models $models ) \
     > >(trap '' INT; tee -a "$WORK/logs/prefetch-$HOST.log" | sed -u "s/^/[download] /") 2>&1 &
   PREFETCH=$!

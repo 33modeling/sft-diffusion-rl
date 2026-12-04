@@ -8,8 +8,11 @@ State lives under $HF_HUB_CACHE/.sdrl/ on the shared volume:
   <name>.progress  {"repo", "gb", "total_gb", "host", "time"} for status
 A download runs in a child process. When its bytes on disk do not grow for `stall` seconds (stuck mirror, NFS file
 lock that never returns) it is killed and started again, switching between hf-mirror.com and huggingface.co.
-The first completed download of a model writes its commit into $SDRL_PINS (WORK/model-revisions.json), which
-run.sh merges into the config, so every later load on every node uses that commit. Remote code files (*.py, needed
+Downloads (prefetch included) fetch the commit pinned in configs/h100.json; a model without a committed pin gets
+the Hub's current main, and its first completed download writes that commit into $SDRL_PINS
+(WORK/model-revisions.json), which run.sh merges into the config BEFORE configs/h100.json (committed pins win), so
+every later load on every node uses one commit. A pinned commit other than the one in <name>.ok is fetched under
+<name>@<rev12>.* state files. Remote code files (*.py, needed
 by Dream with trust_remote_code) are part of the snapshot."""
 import json
 import os
@@ -58,9 +61,10 @@ def _name(repo):
     return repo.replace("/", "--")
 
 
-def ready(repo):
-    """Pinned revision of a complete download, or None."""
-    path = state_dir() / f"{_name(repo)}.ok"
+def ready(repo, key=None):
+    """Pinned revision of a complete download, or None. key: state-file name (default <org>--<name>; a pinned commit
+    other than the first download's uses <org>--<name>@<rev12>, see ensure)."""
+    path = state_dir() / f"{key or _name(repo)}.ok"
     try:
         return json.loads(path.read_text())["revision"]
     except (OSError, ValueError, KeyError):
@@ -145,14 +149,15 @@ def _total_gb(repo, revision):
         return None
 
 
-def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, tick=15., child_code=None):
-    """Download `repo` under the shared lock. Returns the revision, or raises ModelWait when another node holds the
-    lock (it is downloading) or every try failed."""
-    done = ready(repo)
+def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, tick=15., child_code=None, key=None):
+    """Download `repo` (at `revision`, else the Hub's main) under the shared lock. Returns the revision, or raises
+    ModelWait when another node holds the lock (it is downloading) or every try failed. key: state-file name."""
+    key = key or _name(repo)
+    done = ready(repo, key)
     if done:
         return done
     d = state_dir()
-    lock = d / f"{_name(repo)}.lock"
+    lock = d / f"{key}.lock"
     if not _take(lock, stale):
         owner = (lock / "owner").read_text().split()[0] if (lock / "owner").exists() else "?"
         raise ModelWait(f"{repo} is being downloaded on {owner}")
@@ -166,7 +171,7 @@ def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, t
                 pass
     threading.Thread(target=beat, daemon=True).start()
     try:
-        done = ready(repo)
+        done = ready(repo, key)
         if done:
             return done
         endpoints = [os.environ.get("HF_ENDPOINT") or "https://hf-mirror.com", "https://huggingface.co"]
@@ -196,7 +201,7 @@ def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, t
                 if gb > last_gb + 0.01:
                     last_gb, last_grow = gb, now
                 try:
-                    (d / f"{_name(repo)}.progress").write_text(json.dumps(
+                    (d / f"{key}.progress").write_text(json.dumps(
                         {"repo": repo, "gb": round(gb, 2), "total_gb": round(total, 2) if total else None,
                          "host": HOST, "time": now}))
                 except OSError:
@@ -216,8 +221,8 @@ def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, t
             got = next((json.loads(x)["revision"] for x in reversed(out) if x.startswith("{")), None)
             if child.returncode == 0 and got and (child_code is not None or _complete(repo, got)):
                 revision = got
-                (d / f"{_name(repo)}.ok").write_text(json.dumps({"repo": repo, "revision": revision}) + "\n")
-                (d / f"{_name(repo)}.progress").unlink(missing_ok=True)
+                (d / f"{key}.ok").write_text(json.dumps({"repo": repo, "revision": revision}) + "\n")
+                (d / f"{key}.progress").unlink(missing_ok=True)
                 log(f"download {repo} complete ({_size_gb(repo):.1f} GB, revision {revision[:12]})")
                 record_pin(repo, revision)
                 return revision
@@ -238,7 +243,7 @@ def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, t
                 pass
         subprocess.run(["rm", "-rf", str(lock)], check=False)
         try:
-            (d / f"{_name(repo)}.progress").unlink(missing_ok=True)
+            (d / f"{key}.progress").unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -307,9 +312,13 @@ def ensure(repo, revision=None, *, log=print):
         return revision
     done = ready(repo)
     if done:
-        if revision and done != revision:
-            raise RuntimeError(f"{repo}: downloaded revision {done} differs from the pinned {revision}")
-        return done
+        if not revision or done == revision:
+            return done
+        # the first download got another commit than the pin (e.g. the Hub's main): fetch the pinned commit too,
+        # with its own state files so the first download's .ok / lock stay as they are
+        if _complete(repo, revision):
+            return revision
+        return download(repo, revision, log=log, key=f"{_name(repo)}@{revision[:12]}")
     return download(repo, revision, log=log)
 
 
@@ -329,27 +338,27 @@ def downloads():
     return out
 
 
-if __name__ == "__main__":   # prefetch: python -m sdrl.models <repo>... (in the given order; skips what others hold)
+if __name__ == "__main__":   # prefetch: python -m sdrl.models <repo>[=<pinned revision>]... (in order; skips what others hold)
     os.environ["SDRL_FETCH"] = "1"
     import signal
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))   # run the cleanup (child, lock) on TERM
-    left = list(sys.argv[1:])
+    left = [(a.partition("=")[0], a.partition("=")[2] or None) for a in sys.argv[1:]]
     signal.signal(signal.SIGINT, lambda *a: sys.exit(130))
     log = lambda m: print(time.strftime("%H:%M:%S"), f"[{HOST}] prefetch:", m, flush=True)  # noqa: E731
     while left:
         busy = []
-        for repo in left:
+        for repo, rev in left:
             if local(repo):
                 log(f"{repo}: using {local(repo)} (no download)")
                 continue
             try:
-                download(repo, log=log)
+                ensure(repo, rev, log=log)     # the pinned commit (configs/h100.json), not the Hub's current main
             except ModelWait as e:
-                busy.append(repo)
+                busy.append((repo, rev))
                 log(str(e))
             except ModelMissing as e:   # e.g. an optional student that is gone: its tasks record it; others go on
                 log(f"{repo} cannot be downloaded ({e}); not retried by the prefetch")
         if busy:
             time.sleep(60)
-        left = [r for r in busy if not ready(r)]
+        left = busy
     log("every model is downloaded")

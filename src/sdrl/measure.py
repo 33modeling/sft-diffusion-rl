@@ -139,11 +139,12 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
 
 
 class VLLMEngine:
-    """AR generation with vLLM on a merged copy of the fine-tuned model (optional engine; HF sampling otherwise)."""
+    """AR generation with vLLM on a float32 merged copy of the fine-tuned model (opt-in: generators.ar.engine "vllm";
+    float32 so the merged LoRA update is not rounded away)."""
 
     def __init__(self, merged_dir, *, max_new, temperature, top_p, stop_ids, gpu_memory=0.85):
         from vllm import LLM   # noqa: lazy, optional
-        self.llm = LLM(model=str(merged_dir), dtype="bfloat16", gpu_memory_utilization=gpu_memory, seed=0)
+        self.llm = LLM(model=str(merged_dir), dtype="float32", gpu_memory_utilization=gpu_memory, seed=0)
         self.max_new, self.temperature, self.top_p, self.stop_ids = max_new, temperature, top_p, list(stop_ids)
 
     def __call__(self, prompts, seeds):
@@ -225,6 +226,8 @@ def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, 
         sc = score(text, p["gold"])
         rows.append({"id": p["id"], "j": j, "text": text, "tokens": len(o["response_ids"]), "finished": int(o["finished"]),
                      "correct": sc["correct"], "lenient": sc["lenient"], "source": sc["source"]})
+        if "entropy_sum" in o:
+            rows[-1]["entropy_sum"] = o["entropy_sum"]
     out_dir = Path(out_dir)
     write_rows(out_dir / rows_name, rows)
     summary = summarize(rows, samples=samples, pass1_samples=pass1_samples, embedder=embedder, n=n,
@@ -234,6 +237,31 @@ def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, 
         summary["heldout_loss"] = heldout_loss(runtime, heldout, batch=max(1, batch_seqs // 16))
     summary.update({**(meta or {}), "eval_seed": eval_seed, "set": set_name, "temperature": temperature,
                     "max_new_tokens": max_new, "generation_s": generated, "seconds": time.monotonic() - started})
+    write_json(out_dir / summary_name, summary)
+    return summary
+
+
+def reuse_rows(rows, ids, *, samples, pass1_samples, out_dir, rows_name, summary_name, embedder=None, n=3,
+               near_duplicate=0.1, meta=None):
+    """Snapshot summary from rows already sampled by evaluate() with the same adapter, seeds and sampler: the rows of
+    `ids` (in that order) with j < samples. Entropy = token-weighted mean of the rows' entropy_sum (None when a row
+    has none). Same files and fields as evaluate(..., auc_k=0)."""
+    by = {}
+    for r in rows:
+        if r["j"] < samples:
+            by.setdefault(r["id"], []).append(r)
+    missing = [i for i in ids if len(by.get(i, [])) != samples]
+    if missing:
+        raise ValueError(f"evaluation rows lack {len(missing)} tracking problem(s) / samples, e.g. {missing[:3]}")
+    picked = [r for i in ids for r in sorted(by[i], key=lambda r: r["j"])]
+    out_dir = Path(out_dir)
+    write_rows(out_dir / rows_name, picked)
+    summary = summarize(picked, samples=samples, pass1_samples=pass1_samples, embedder=embedder, n=n,
+                        near_duplicate=near_duplicate, auc_k=0)
+    tokens = sum(r["tokens"] for r in picked)
+    summary["entropy"] = (sum(r["entropy_sum"] for r in picked) / tokens
+                          if tokens and all("entropy_sum" in r for r in picked) else None)
+    summary.update({**(meta or {}), "generation_s": 0., "seconds": 0.})
     write_json(out_dir / summary_name, summary)
     return summary
 
