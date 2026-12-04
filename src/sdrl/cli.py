@@ -141,7 +141,14 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, interrupt)
         signal.signal(signal.SIGINT, interrupt)
         name = leases.worker
-        say = lambda m: print(f"{time.strftime('%H:%M:%S')} [{name} {gpus}gpu] {m}", flush=True)  # noqa: E731
+        def say(m):   # stdout gone (closed terminal): keep working, drop the line
+            try:
+                print(f"{time.strftime('%H:%M:%S')} [{name} {gpus}gpu] {m}", flush=True)
+            except (OSError, ValueError):
+                try:
+                    sys.stdout = open(os.devnull, "w")
+                except OSError:
+                    pass
         try:
             run_queue(ctx, max_tasks=args.max_tasks, stop_file=stop, leases=leases, wait=args.wait, gpus=gpus, log=say)
         except KeyboardInterrupt as stopped:

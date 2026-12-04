@@ -122,6 +122,19 @@ class Run:
             rows = read_jsonl(self.out / "updates.jsonl")[:step]
         steps = self.plan["steps"]
         every = int(self.plan.get("checkpoint_every", 25))
+        # progress for status is the update count in the task's own record (self.report); the runtime's per-call
+        # sampling reports (GRPO rollouts: done == total on every call) would overwrite it with "all done"
+        sampling, runtime.on_batch = runtime.on_batch, None
+        try:
+            self._progress(step, len(steps))
+            summary = self._loop(optimizer, rows, step, steps, every, start_hash)
+        finally:
+            runtime.on_batch = sampling
+        return summary
+
+    def _loop(self, optimizer, rows, step, steps, every, start_hash):
+        runtime = self.runtime
+        complete = self.out / "COMPLETE.json"
         while step < len(steps):
             began = time.monotonic()
             row = self.step(optimizer, step, steps[step])
@@ -164,6 +177,8 @@ class Run:
             write_json(self.out / "progress.json", {"stage": "train", "done": step, "total": total, "time": time.time()})
         except OSError:
             pass
+        if self.report is not None:   # the record status reads (<task>/progress.json); also stops on a lost lease
+            self.report(stage="train", done=step, total=total)
 
     def _checkpoint(self, optimizer, step):
         path = self.out / "latest.pt"
@@ -199,6 +214,12 @@ class SFTRun(Run):
     def step(self, optimizer, index, spec):
         runtime = self.runtime
         items = [self.examples[i] for i in spec]
+        if self.plan["objective"] in ("ce", "gem"):
+            # micro-batches of similar length (each is padded to its longest member): about 1.3x padded tokens per
+            # update instead of 2.7x on MATH. The loss is sum / tokens of the whole update, so the order only changes
+            # float summation; the plan (and its hash) keeps the shuffled order. mdm keeps it: its mask draws follow
+            # the item order.
+            items = sorted(items, key=lambda x: len(x["prompt_ids"]) + len(x["target_ids"]))
         optimizer.zero_grad(set_to_none=True)
         runtime.model.train()
         micro = int(self.plan.get("micro_batch", 8))

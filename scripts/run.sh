@@ -163,9 +163,19 @@ for m, r in seen.items():
         print(f'note: $PINS has {m} at {r[:12]}, the committed pin is {pins[m][:12]}; the committed pin is used',
               file=sys.stderr)
 print(' '.join(m + '=' + (pins.get(m) or '') for m in dict.fromkeys(order)))")
-  ( exec setsid nice -n 10 ionice -c3 "$(python_path)" -m sdrl.models $models ) \
-    > >(trap '' INT; tee -a "$WORK/logs/prefetch-$HOST.log" | sed -u "s/^/[download] /") 2>&1 &
+  local plog=$WORK/logs/prefetch-$HOST.log start
+  start=$(stat -c %s "$plog" 2>/dev/null || echo 0)
+  ( exec setsid nice -n 10 ionice -c3 "$(python_path)" -m sdrl.models $models ) >>"$plog" 2>&1 &
   PREFETCH=$!
+  show_log "$plog" "$PREFETCH" "[download] " "$start"
+}
+
+# Worker output goes only to its log file (never to the terminal): a hangup (SSH drop, closed window) kills this
+# script and the screen reader, and a worker writing to a dead pipe would die at its next log line. The screen shows
+# the file from the current end with a prefix; the reader ends with the process it follows (tail --pid).
+show_log() {
+  local file=$1 pid=$2 prefix=$3 start=$4
+  ( trap '' INT; tail -c +$((start + 1)) -F --pid="$pid" "$file" 2>/dev/null | sed -u "s/^/$prefix/" ) &
 }
 
 PIDS=()
@@ -196,9 +206,11 @@ c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) 
     fi
     local logf=$WORK/logs/queue-$HOST-gpu${ids/,/-}.log
     # own session: Ctrl-C reaches only this script, which sends each worker one TERM (so the lease is released once)
-    ( CUDA_VISIBLE_DEVICES=$ids exec setsid nice -n 5 "$py" -m sdrl --config "$CONFIG" queue worker --wait 2>&1 ) \
-      > >(trap '' INT; tee -a "$logf" | sed -u "s/^/[gpu$ids] /") &
+    local start; start=$(stat -c %s "$logf" 2>/dev/null || echo 0)
+    ( CUDA_VISIBLE_DEVICES=$ids exec setsid nice -n 5 "$py" -m sdrl --config "$CONFIG" queue worker --wait ) \
+      >>"$logf" 2>&1 &
     PIDS+=($!)
+    show_log "$logf" "$!" "[gpu$ids] " "$start"
     sleep 3
   done
   log "${#PIDS[@]} workers started; logs: $WORK/logs/queue-$HOST-*"

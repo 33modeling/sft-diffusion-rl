@@ -202,7 +202,9 @@ Recorded in configs/prereg.json "registration_history". Each change is in the co
    sequence, so a sample does not depend on its batch. Dream: diffusion_generate draws from the global torch RNG for
    the whole batch, so per-sample seeding would need a rewrite of Dream's sampler; not done. Instead, precisely: the
    global seed of a Dream batch is stable_seed of its first member, and a batch is fixed by the shard order (16
-   problems per shard = one block of 16 x 16 = 256 prompts, Dream batches of 64 = 4 problems x 16 samples). Rows are
+   problems per shard = one block of 16 x 16 = 256 prompts, Dream batches of 64 = 4 problems x 16 samples, taken in
+   prompt-length order; fewer rows per batch when a long prompt would not fit in GPU memory, computed from the GPU's
+   total memory so the batches are the same on every H100; recorded as settings.chunk_sizes of the shard). Rows are
    written per block, so a shard killed before its block is written repeats the same batches on resume; only a block
    cut while its rows were being written (some lines present) is redrawn in a different composition, and those
    samples differ from an uninterrupted run (recorded in partial.jsonl order). Left-padding width and GPU kernels

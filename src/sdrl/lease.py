@@ -173,15 +173,37 @@ class Leases:
         except (OSError, ValueError):
             return 0
 
+    def failure_workers(self, t):
+        """Workers that recorded a failure of `t` (distinct, oldest first)."""
+        try:
+            rec = json.loads(self.failure_path(t).read_text())
+        except (OSError, ValueError):
+            return []
+        return list(rec.get("workers") or ([rec["worker"]] if rec.get("worker") else []))
+
+    def others(self, now=None, alive=90.):
+        """Largest GPU count among other live workers that take tasks (not stopped, not parked), 0 when none."""
+        now = now or time.time()
+        best = 0
+        for w in self.workers():
+            if w.get("worker") == self.worker or w.get("state") == "stopped" or \
+                    str(w.get("reason") or "").startswith("parked"):
+                continue
+            if now - float(w.get("time", 0)) <= alive:
+                best = max(best, int(w.get("gpus") or 1))
+        return best
+
     def failed(self, t):
         return self.failure_count(t) >= self.max_failures
 
     def record_failure(self, t, error):
         path = self.failure_path(t)
         count = self.failure_count(t) + 1
+        workers = list(dict.fromkeys(self.failure_workers(t) + [self.worker]))
         text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps({"task": t["id"], "pair": t["pair"], "count": count, "worker": self.worker,
+                                   "workers": workers,
                                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "error": text[-4000:]}, indent=1))
         os.replace(tmp, path)
         return count

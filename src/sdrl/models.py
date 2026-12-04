@@ -71,6 +71,26 @@ def ready(repo, key=None):
         return None
 
 
+def have(repo, pin=None):
+    """`repo` can be loaded at the commit its tasks use without a download: a cluster copy, or a complete download
+    of `pin` (under <name>.ok, under <name>@<rev12>.ok, or a complete snapshot of that commit in the cache); without
+    a pin any complete download. ready(repo) alone is not enough: <name>.ok can hold another commit than the pin
+    (ensure then downloads the pin first)."""
+    if local(repo) is not None:
+        return True
+    done = ready(repo)
+    if not pin:
+        return done is not None
+    if done == pin or ready(repo, pin_key(repo, pin)) == pin:
+        return True
+    return done is not None and _complete(repo, pin)
+
+
+def pin_key(repo, revision):
+    """State-file name of a pinned commit other than the one in <name>.ok."""
+    return f"{_name(repo)}@{revision[:12]}"
+
+
 def _lock_stale(lock, stale):
     try:
         owner = (lock / "owner").read_text().split()
@@ -202,7 +222,7 @@ def download(repo, revision=None, *, log=print, stall=600, tries=8, stale=300, t
                     last_gb, last_grow = gb, now
                 try:
                     (d / f"{key}.progress").write_text(json.dumps(
-                        {"repo": repo, "gb": round(gb, 2), "total_gb": round(total, 2) if total else None,
+                        {"repo": repo, "key": key, "revision": revision, "gb": round(gb, 2), "total_gb": round(total, 2) if total else None,
                          "host": HOST, "time": now}))
                 except OSError:
                     pass
@@ -318,7 +338,7 @@ def ensure(repo, revision=None, *, log=print):
         # with its own state files so the first download's .ok / lock stay as they are
         if _complete(repo, revision):
             return revision
-        return download(repo, revision, log=log, key=f"{_name(repo)}@{revision[:12]}")
+        return download(repo, revision, log=log, key=pin_key(repo, revision))
     return download(repo, revision, log=log)
 
 
@@ -333,7 +353,9 @@ def downloads():
             rec = json.loads(p.read_text())
         except (OSError, ValueError):
             continue
-        if not ready(rec.get("repo", "")) and time.time() - rec.get("time", 0) < 900:
+        # filtered by the record's own state file: a pinned commit fetched under <name>@<rev12> while <name>.ok
+        # (another commit) exists is still in flight
+        if not ready(rec.get("repo", ""), rec.get("key")) and time.time() - rec.get("time", 0) < 900:
             out.append(rec)
     return out
 

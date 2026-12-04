@@ -212,9 +212,22 @@ def gen_length(cfg, task_name):
     return int(cfg["tasks"][task_name]["generation_length"])
 
 
-def shards(ctx, task_name):
+def shard_size(cfg, source=None):
+    """Problems per generation shard. ar-div (AR' "different method" prompting) decodes in rounds j = 0..n-1, each
+    round only over the shard's own problems: 16-problem shards gave 16-row batches (8x the decode loops of plain AR
+    at batch 128). Its shards hold generation.shard_problems_sequential problems (default: the AR batch), so every
+    round fills one batch; AR samples do not depend on their batch (per-sequence generators), so outputs stay the
+    same. Always so for ar-div (also for a "standard" decision: rows still split into AR-batch chunks)."""
+    G = cfg["generation"]
+    if source == "ar-div":
+        return int(G.get("shard_problems_sequential") or max(int(G["shard_problems"]),
+                                                             int(cfg["generators"]["ar"].get("batch", 32))))
+    return int(G["shard_problems"])
+
+
+def shards(ctx, task_name, source=None):
     ids, _ = ctx.pool(task_name)
-    size = int(ctx.cfg["generation"]["shard_problems"])
+    size = shard_size(ctx.cfg, source)
     return [ids[k:k + size] for k in range(0, len(ids), size)]
 
 
@@ -395,8 +408,10 @@ def build_queue(ctx):
                         on="calibration", models=[J["model"]]))
     # ---- generation and selection
     for tn in task_names:
-        parts = shards(ctx, tn)
+        n_parts = {}
         for src, g in SOURCES.items():
+            parts = shards(ctx, tn, src)
+            n_parts[src] = len(parts)
             deps = [f"gen-sft/{g}/{tn}"] + {"diffusion": ["pilot/final"], "ar": [], "ar-div": ["pilot/decide"]}[src]
             per = e[f"{G[g]['kind']}_per_1000_samples"][tn]
             if src == "ar-div":
@@ -407,7 +422,7 @@ def build_queue(ctx):
                 out.append(task(f"gen/{src}/{tn}/g{main_gs}/shard{kk:03d}", "generate", "generate", deps=deps,
                                 hours=per * len(ids) * N / 1000, generator=g, source=src, task=tn, gen_seed=main_gs,
                                 shard=kk, problems=len(ids), models=[G[g]["model"]]))
-        deps = [f"gen/{src}/{tn}/g{main_gs}/shard{kk:03d}" for src in SOURCES for kk in range(len(parts))]
+        deps = [f"gen/{src}/{tn}/g{main_gs}/shard{kk:03d}" for src in SOURCES for kk in range(n_parts[src])]
         out.append(task(f"select/{tn}/g{main_gs}", "select", "select", deps=deps, hours=e["select_hours"], task=tn,
                         gen_seed=main_gs, models=[cfg["eval"]["embedding_model"]]))
     # ---- students
@@ -490,24 +505,29 @@ def family(t):
     return (t["kind"], p.get("generator"), p.get("student"), p.get("task"), t["gpus"])
 
 
-def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=()):
+def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=(), elsewhere=(), others_gpus=0):
     """First ready task that fits `gpus`; tasks that need exactly `gpus` come first, and tasks of a family that
-    failed on this worker (`avoid`) only when nothing else is ready."""
+    failed on this worker (`avoid`) only when nothing else is ready. Tasks this worker failed (`elsewhere`) are left
+    to another live worker that fits them (`others_gpus`): a second try on the same GPU would STOP a task over a
+    fault of this GPU alone."""
     from . import models
     have = {}
+    pins = ctx.cfg.get("model_revisions") or {}
 
-    def missing(t):   # a model of this task is not downloaded yet (OPDGRID_FETCH=1): ready work first
+    def missing(t):   # a model of this task is not downloaded yet (SDRL_FETCH=1): ready work first
         if not models.enabled():
             return False
         names = [n for n in t["params"].get("models", ()) if models.is_hub_id(n)]
         for n in names:
-            if n not in have:
-                have[n] = models.local(n) is not None or models.ready(n) is not None
+            if n not in have:   # the pinned commit, not just any download (models.have)
+                have[n] = models.have(n, pins.get(n))
         return not all(have[n] for n in names)
 
     best = {}
     for t in tasks:
         if t["gpus"] > gpus or ctx.done(t) or (t["pair"], t["id"]) in skip:
+            continue
+        if (t["pair"], t["id"]) in elsewhere and t["gpus"] <= others_gpus:
             continue
         if leases is not None and (leases.failed(t) or leases.held(t)):
             continue
@@ -595,19 +615,39 @@ def device_check():
         import torch
         if not torch.cuda.is_available():
             return None
+        torch.cuda.empty_cache()
         for k in range(torch.cuda.device_count()):
             a = torch.ones(256, 256, device=f"cuda:{k}")
             value = float((a @ a).sum())
             torch.cuda.synchronize(k)
             if value != 256. ** 3:
                 return f"cuda:{k} matmul gave {value}"
+            # called with no model loaded: memory held by another process (a leftover run) makes every model load
+            # fail with "out of memory", which is not a device error text
+            free, total = torch.cuda.mem_get_info(k)
+            if free < 0.8 * total:
+                return (f"cuda:{k}: only {free / 2 ** 30:.1f} of {total / 2 ** 30:.1f} GB free with no model loaded "
+                        "(another process on this GPU? see nvidia-smi)")
         return None
     except Exception as error:  # noqa: BLE001 - any failure here is a device problem
         return f"{type(error).__name__}: {error}"
 
 
+def _quiet(log):
+    """`log` that never raises on a write error (stdout gone): a log line must not end the worker or leave a lease
+    held."""
+    def safe(message):
+        try:
+            log(message)
+        except (OSError, ValueError):
+            pass
+    return safe
+
+
 def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_streak):
+    log = _quiet(log)
     finished, streak, skip, avoid, failed_families = 0, 0, set(), set(), set()
+    failed_here = {}   # (pair, id) -> task this worker failed; kept after successes (unlike skip)
     device_seen = False
     ctx.log = log
     while max_tasks is None or finished < max_tasks:
@@ -615,7 +655,8 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
             log(f"stop file {stop_file} found; stopping")
             break
         tasks = build_queue(ctx)
-        t = next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=avoid)
+        t = next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=avoid, elsewhere=failed_here,
+                      others_gpus=leases.others() if leases is not None and failed_here else 0)
         if leases is not None and t is None:
             leases.beat_worker("idle", gpus=gpus, reason=idle_reason(ctx, tasks, leases, gpus))
         lease = None
@@ -678,6 +719,7 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
             ctx._runtime.clear()
             ctx._gc()
             avoid.add(family(t))          # other kinds of tasks first; this family is retried only when idle
+            failed_here[(t["pair"], t["id"])] = t   # its next try goes to another worker when one is live
             streak += 1
             failed_families.add(family(t))
             device_seen = device_seen or device_error(error)
@@ -692,12 +734,21 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
                     log(f"stopping this worker: {streak} failures in a row in {len(failed_families)} different kinds "
                         f"of task ({broken or 'broken GPU or environment?'}; details: runs/.failures/)")
                     break
-                log(f"{streak} failures in a row in {len(failed_families)} kinds of task, no device error and the "
-                    f"GPU check passes: a shared cause, not this GPU; waiting {poll:.0f} s and going on "
-                    "(details: runs/.failures/)")
+                if leases.others():
+                    # other workers are live: do not take more tasks here (a fault of this GPU that the checks miss
+                    # would fail them one after another) until another worker also fails a task this one failed,
+                    # which shows a shared cause; then go on
+                    log(f"{streak} failures in a row in {len(failed_families)} kinds of task, no device error and the "
+                        f"GPU check passes; parked (no new tasks) until another worker fails one of the same tasks "
+                        "(a shared cause) or no other worker is live (details: runs/.failures/)")
+                    _park(leases, failed_here, gpus=gpus, poll=poll, stop_file=stop_file, log=log)
+                else:
+                    log(f"{streak} failures in a row in {len(failed_families)} kinds of task, no device error and "
+                        f"the GPU check passes: a shared cause, not this GPU; waiting {poll:.0f} s and going on "
+                        "(details: runs/.failures/)")
+                    time.sleep(poll)
                 streak, device_seen = 0, False
                 failed_families.clear()
-                time.sleep(poll)
             continue
         finally:
             if lease is not None:
@@ -721,6 +772,25 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
                                      "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
         finished += 1
     return finished
+
+
+def _park(leases, failed_here, *, gpus, poll, stop_file, log):
+    """Wait without taking tasks until another worker recorded a failure of a task this worker failed, no other
+    worker takes tasks any more, or the stop file appears."""
+    reason = f"parked after failures in {len(failed_here)} task(s) (shared cause or a fault of this GPU)"
+    leases.beat_worker("idle", gpus=gpus, reason=reason)
+    while True:
+        time.sleep(poll)
+        if stop_file and Path(stop_file).exists():
+            return
+        if not leases.others():
+            log("no other worker is live; going on")
+            return
+        for t in failed_here.values():
+            if any(w != leases.worker for w in leases.failure_workers(t)):
+                log(f"another worker also failed {t['id']}: a shared cause; going on")
+                return
+        leases.beat_worker("idle", gpus=gpus, reason=reason)
 
 
 def _reset_peak():
@@ -903,8 +973,12 @@ def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed
         ctx._gc()
         call = VLLMEngine(merged, max_new=length, temperature=settings["temperature"],
                           top_p=settings.get("top_p", 1.0), stop_ids=rt.stop_ids)
+    if hasattr(rt, "chunk_sizes"):
+        rt.chunk_sizes = []
     rows, seconds = generate_shard(rt, problems, generator=seed_name, task=task_name, gen_seed=gen_seed, n=n,
                                    max_new=length, settings=settings, out_dir=out, report=ctx.report, engine=call)
+    if getattr(rt, "chunk_sizes", None):   # Dream: rows per diffusion_generate call (batch seeds follow them)
+        settings = {**settings, "chunk_sizes": list(rt.chunk_sizes)}
     if engine == "vllm":
         del call                      # release vLLM's GPU memory before the next task loads a model
         ctx._gc()
@@ -943,7 +1017,7 @@ def run_generate(ctx, t, out):
         raise NotReady(f"{t['id']}: the pilot decision for {p['source']} is not written yet")
     s = {k: v for k, v in s.items() if k not in ("kind", "batch", "steps")}
     key = s.pop("key")
-    problems = [ctx.dataset.problem(i) for i in shards(ctx, p["task"])[p["shard"]]]
+    problems = [ctx.dataset.problem(i) for i in shards(ctx, p["task"], p["source"])[p["shard"]]]
     seed_name = p["source"] if p["source"] != "diffusion" else "diffusion"
     rows, engine, seconds, settings = sample_source(ctx, t, out, generator=p["generator"], task_name=p["task"],
                                                     problems=problems, settings=s, seed_name=seed_name,
@@ -1157,10 +1231,9 @@ def run_select(ctx, t, out):
     p, cfg = t["params"], ctx.cfg
     ids, _ = ctx.pool(p["task"])
     problems = [ctx.dataset.problem(i) for i in ids]
-    n_shards = len(shards(ctx, p["task"]))
     rows, hours, settings = {s: [] for s in SOURCES}, {}, {}
     for src in SOURCES:
-        for kk in range(n_shards):
+        for kk in range(len(shards(ctx, p["task"], src))):
             sid = f"gen/{src}/{p['task']}/g{p['gen_seed']}/shard{kk:03d}"
             rows[src] += read_rows(ctx.runs / PAIR / sid / "samples.jsonl.gz")
             c = ctx.complete(sid) or {}
@@ -1375,7 +1448,10 @@ def run_track(ctx, t, out):
     snaps = []
     points = list(done.get("snapshots", [])) + [{"step": done["updates"], "adapter": done["adapter"],
                                                   "sha256": done["adapter_sha256"], "final": True}]
-    for snap in points:
+    for k, snap in enumerate(points):
+        # progress over all snapshots, not per snapshot (frac would restart at every one)
+        rt.on_batch = lambda done, total, k=k: ctx.report(stage="sampling", done=k * total + done,
+                                                          total=len(points) * total)
         name = f"u{snap['step']}"
         final_eval = f"{t['deps'][0]}/eval" if snap.get("final") and len(t["deps"]) > 1 else None
         if final_eval and not (out / f"{name}.json").exists():

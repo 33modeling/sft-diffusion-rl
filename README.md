@@ -77,7 +77,7 @@ measured/planned ratios as tasks finish.
 | Pilot sampling, AR (4 settings) | 32 | 1 |
 | Pilot judge (25 settings), decision | 27 | 6 |
 | Generation, Dream (MATH 7,479 + GSM8K 7,473 problems x 16) | 936 | 598 |
-| Generation, AR T=1.0 and AR' (same problems) | 1,872 | 43 |
+| Generation, AR T=1.0 (936 shards of 16) and AR' (118 shards of 128; same problems) | 1,054 | 43 |
 | Selection | 2 | 0.2 |
 | Student SFT (4 studies x 6 conditions x 8/5/5/5 seeds) | 138 | 53 |
 | Evaluation before GRPO (16 samples) | 138 | 22 |
@@ -85,7 +85,7 @@ measured/planned ratios as tasks finish.
 | Evaluation after GRPO (64 samples) | 138 | 86 |
 | Judge: SFT evals, primary GRPO evals, calibration | 187 | 46 |
 | Tracking every 25 updates (all studies: 138 runs x 8 points) + its judge (primary: 48 runs) | 186 | 57 |
-| **Total** | 3,968 | **≈ 1,392** |
+| **Total** | 3,150 | **≈ 1,392** |
 | Only if the gate fails: infilling pilot (21 Dream settings) + judge | 189 | +268 |
 
 Tracking arithmetic (2026-12-03 change, before any run; `estimates_hours` unchanged). Evaluation cost per response is
@@ -110,7 +110,7 @@ Before the change (every 32 updates, primary only: 6 snapshots, 48 runs): 9.2 + 
 
 This is about twice the design's "about 650" (an estimate made before these counts): Dream generation over the
 full MATH pool (levels 1-5, 7,479 problems; about 468 GPU-h) and the Dream pilot (263 GPU-h) dominate, then GRPO on MATH at
-1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 180 GPUs keep that chain the limit (1,392 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them. The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
+1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 180 GPUs keep that chain the limit (1,392 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them (AR' shards hold 128 problems, one AR batch, because its "different method" prompts are drawn in rounds over the shard's own problems). The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
 pool (`tasks.math.pool_size`) would cut the largest item; it is not set because the design does not state one.
 
 ## Layout

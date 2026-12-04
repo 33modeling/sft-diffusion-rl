@@ -271,6 +271,16 @@ class ARRuntime(Base):
         return torch.cat(rows) if rows else torch.zeros(0, len(token_ids))
 
     def _token_values(self, pairs, micro_batch, fn):
+        """Values per pair in input order; micro-batches are formed in length order (each is right-padded to its
+        longest sequence, so mixed lengths waste most of the compute) and the results put back."""
+        order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
+        values = self._token_values_ordered([pairs[i] for i in order], micro_batch, fn)
+        out = [None] * len(pairs)
+        for i, v in zip(order, values):
+            out[i] = v
+        return out
+
+    def _token_values_ordered(self, pairs, micro_batch, fn):
         out = []
         base = getattr(self.model, self.model.base_model_prefix)
         head = self.model.get_output_embeddings()
@@ -339,6 +349,24 @@ def kv_batch_cap(network, device, tokens, batch_seqs, *, share=0.6):
     return max(1, min(batch_seqs, int(share * free / per_seq)))
 
 
+def dream_rows_cap(config, total_bytes, weight_bytes, width, max_new, batch_seqs, *, elem=2, share=0.9,
+                   fixed_bytes=8 * 2 ** 30):
+    """Rows of one diffusion_generate call that fit: every denoising step Dream computes logits over the whole
+    sequence ([B, width + max_new, vocab], model dtype) and copies them for the shift (torch.cat of the logits), so
+    two full copies are alive at once, plus the masked-position copy ([B * max_new, vocab]), the [B, 1, L, L]
+    attention mask and the activations. Batch 64 with a 1,100-token prompt needed more than 80 GB. `total_bytes` is
+    the GPU's total memory, not its free memory, so the chunking (and with it the batch seeds) is the same on every
+    run on that GPU type; `fixed_bytes` covers the float64 sampling chunks (dream_compat) and the allocator."""
+    length = width + max_new
+    vocab = int(getattr(config, "vocab_size", 0) or 0)
+    hidden = int(getattr(config, "hidden_size", 0) or 0)
+    per_row = (2 * length + max_new) * vocab * elem + 16 * length * hidden * elem + 4 * length * length
+    budget = share * total_bytes - weight_bytes - fixed_bytes
+    if per_row <= 0:
+        return batch_seqs
+    return max(1, min(batch_seqs, int(budget // per_row)))
+
+
 class DreamRuntime(Base):
     """Dream (masked diffusion LM, trust_remote_code) with a LoRA adapter, for generator SFT and generation."""
 
@@ -358,6 +386,7 @@ class DreamRuntime(Base):
         self._adapter(self.model, lora_cfg, adapter_seed, settings.get("gradient_checkpointing", True))
         self._stops(self.tokenizer, True)
         self.mask_id = int(self.model.config.mask_token_id)
+        self.chunk_sizes = []   # rows per diffusion_generate call, in order (negative: split after out of memory)
 
     def render(self, problem, earlier=None):
         from .prompts import generator_messages
@@ -393,8 +422,9 @@ class DreamRuntime(Base):
         """Responses of length max_new decoded in `steps` steps; [{"response_ids", "finished"}] in input order.
         seeds: one per prompt; the batch seed is the first member's seed. suffixes: per prompt the token ids fixed at
         the end of the generation region (answer-conditioned infilling), or None; such a response is
-        {"response_ids": body up to its first end token + suffix, "body_ids", "finished": True}."""
-        from . import dream_compat
+        {"response_ids": body up to its first end token + suffix, "body_ids", "finished": True}. Rows are taken in
+        prompt-length order and a call holds at most batch_seqs rows, fewer when long prompts would not fit in GPU
+        memory (dream_rows_cap); the rows per call are appended to self.chunk_sizes."""
         settings = {"max_new_tokens": int(max_new), "steps": int(steps), "temperature": float(temperature),
                     "top_p": top_p, "alg": alg, "alg_temp": alg_temp}
         out = [None] * len(prompts)
@@ -411,46 +441,85 @@ class DreamRuntime(Base):
             for i in range(len(prompts)):
                 by.setdefault(len(suffixes[i]), []).append(i)
             groups = list(by.values())
-        chunks = [g[s:s + batch_seqs] for g in groups for s in range(0, len(g), batch_seqs)]
+        chunks = []
+        for g in groups:
+            # by prompt length (stable: a problem's samples stay together), so one long prompt does not widen a
+            # whole chunk of short ones, then capped by the memory one call needs at that width (dream_rows_cap)
+            g = sorted(g, key=lambda i: len(prompts[i]))
+            s = 0
+            while s < len(g):
+                size = min(batch_seqs, len(g) - s)
+                while size > 1:   # the widest row of the candidate chunk is its last (sorted)
+                    cap = self.rows_cap(len(prompts[g[s + size - 1]]), max_new, size)
+                    if cap >= size:
+                        break
+                    size = cap
+                chunks.append(g[s:s + size])
+                s += size
         finished_rows = 0
-        for index in chunks:
-            rows = [prompts[i] for i in index]
-            width = max(map(len, rows))
-            ids = torch.tensor([[self.pad_id] * (width - len(p)) + list(p) for p in rows], device=self.device)
-            mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in rows], device=self.device)
-            torch.manual_seed(int(seeds[index[0]]) % (2 ** 63))
-            config = dream_compat.generation_config(self.model, **settings)
-            hook = {}
-            if suffixes is not None:
-                tails = [list(suffixes[i]) for i in index]
-
-                def place(step, x, logits, tails=tails, width=width):
-                    if step is None:
-                        for k, tail in enumerate(tails):
-                            if tail:
-                                x[k, width + max_new - len(tail):width + max_new] = torch.tensor(tail, device=x.device)
-                        left = (x[:, width:] == self.mask_id).sum(1)
-                        if bool((left != left[0]).any()):
-                            raise RuntimeError(f"infilling rows of one call hold different numbers of masks: "
-                                               f"{left.tolist()}")
-                    return x
-                hook = {"generation_tokens_hook_func": place}
-            result = self.model.diffusion_generate(ids, generation_config=config, attention_mask=mask, **hook)
-            sequences = result.sequences if hasattr(result, "sequences") else result
-            for k, i in enumerate(index):
-                gen = sequences[k, width:].tolist()
-                if suffixes is not None:
-                    tail = list(suffixes[i])
-                    body = infill_body(gen[:max_new - len(tail)], self.stop_ids, {self.fill_id, self.pad_id},
-                                       mask_id=self.mask_id)
-                    out[i] = {"response_ids": body + tail, "body_ids": body, "finished": True}
-                    continue
-                cut, finished = self.cut(gen)
-                out[i] = {"response_ids": cut, "finished": finished}
+        while chunks:
+            index = chunks.pop(0)
+            try:
+                self._sample_chunk(index, prompts, seeds, suffixes, settings, max_new, out)
+            except torch.OutOfMemoryError:
+                if len(index) == 1:
+                    raise
+                # a safety net past the cap: the same rows in two halves (each seeded from its first member)
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                half = len(index) // 2
+                chunks[:0] = [index[:half], index[half:]]
+                self.chunk_sizes.append(-len(index))   # recorded: a chunk that ran out of memory and was split
+                continue
+            self.chunk_sizes.append(len(index))
             finished_rows += len(index)
             if self.on_batch is not None:
                 self.on_batch(finished_rows, len(prompts))
         return out
+
+    def rows_cap(self, width, max_new, batch_seqs):
+        if self.device.type != "cuda":
+            return batch_seqs
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        weights = sum(p.numel() * p.element_size() for p in self.model.parameters() if p.device == self.device)
+        return dream_rows_cap(self.model.config, total, weights, width, max_new, batch_seqs,
+                              elem=torch.finfo(self.dtype).bits // 8)
+
+    def _sample_chunk(self, index, prompts, seeds, suffixes, settings, max_new, out):
+        from . import dream_compat
+        rows = [prompts[i] for i in index]
+        width = max(map(len, rows))
+        ids = torch.tensor([[self.pad_id] * (width - len(p)) + list(p) for p in rows], device=self.device)
+        mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in rows], device=self.device)
+        torch.manual_seed(int(seeds[index[0]]) % (2 ** 63))
+        config = dream_compat.generation_config(self.model, **settings)
+        hook = {}
+        if suffixes is not None:
+            tails = [list(suffixes[i]) for i in index]
+
+            def place(step, x, logits, tails=tails, width=width):
+                if step is None:
+                    for k, tail in enumerate(tails):
+                        if tail:
+                            x[k, width + max_new - len(tail):width + max_new] = torch.tensor(tail, device=x.device)
+                    left = (x[:, width:] == self.mask_id).sum(1)
+                    if bool((left != left[0]).any()):
+                        raise RuntimeError(f"infilling rows of one call hold different numbers of masks: "
+                                           f"{left.tolist()}")
+                return x
+            hook = {"generation_tokens_hook_func": place}
+        result = self.model.diffusion_generate(ids, generation_config=config, attention_mask=mask, **hook)
+        sequences = result.sequences if hasattr(result, "sequences") else result
+        for k, i in enumerate(index):
+            gen = sequences[k, width:].tolist()
+            if suffixes is not None:
+                tail = list(suffixes[i])
+                body = infill_body(gen[:max_new - len(tail)], self.stop_ids, {self.fill_id, self.pad_id},
+                                   mask_id=self.mask_id)
+                out[i] = {"response_ids": body + tail, "body_ids": body, "finished": True}
+                continue
+            cut, finished = self.cut(gen)
+            out[i] = {"response_ids": cut, "finished": finished}
 
 
 def infill_body(span, stop_ids, drop_ids=(), *, mask_id=None):

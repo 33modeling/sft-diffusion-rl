@@ -921,18 +921,28 @@ def model_lines(ctx, width):
     c = ctx.cfg
     need = [c["generators"]["diffusion"]["model"], c["generators"]["ar"]["model"], c["judge"]["model"]]
     need += [s["student"] for s in c["studies"]] + [c["eval"]["embedding_model"]]
-    flowing = {r.get("repo"): r for r in models.downloads()}
+    pins = c.get("model_revisions") or {}
+    flowing = {}
+    for r in models.downloads():   # the record of the pinned commit first
+        repo = r.get("repo")
+        if repo not in flowing or (pins.get(repo) and r.get("revision") == pins.get(repo)):
+            flowing[repo] = r
     out, missing = [paint(" models", "head")], []
     for repo in dict.fromkeys(need):
         copy = models.local(repo)
+        pin = pins.get(repo)
         if copy:
             out.append(paint(clip(f"   {repo:<34} cluster copy {copy}", width), "ok"))
-        elif models.ready(repo):
-            out.append(paint(clip(f"   {repo:<34} downloaded (revision {models.ready(repo)[:12]})", width), "ok"))
+        elif models.have(repo, pin):
+            out.append(paint(clip(f"   {repo:<34} downloaded (revision {(pin or models.ready(repo))[:12]})", width),
+                             "ok"))
         elif repo in flowing:
             r = flowing[repo]
             out.append(paint(clip(f"   {repo:<34} downloading {r.get('gb', 0):.1f} / {r.get('total_gb') or 0:.1f} GB "
                                   f"on {short_host(r.get('host', '?'))}", width), "warn"))
+        elif models.ready(repo):   # a download of another commit than the pin: tasks download the pin first
+            out.append(paint(clip(f"   {repo:<34} old commit {models.ready(repo)[:12]} downloaded, pinned {pin[:12]} "
+                                  "missing (the first task or the prefetch downloads it)", width), "warn"))
         else:
             missing.append(repo)
             out.append(paint(clip(f"   {repo:<34} MISSING: needs a download", width), "bad"))
