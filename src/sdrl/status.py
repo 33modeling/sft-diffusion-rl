@@ -1,7 +1,9 @@
 """`sdrl queue status` (bash scripts/run.sh status): the queue on one screen, laid out like the V8 status screen
 (copied from opdgrid.status and adapted). Read-only: no lease, failure or queue writes.
 
-Top to bottom: header and this node; (1) time left as a range with the KST clock; (2) per block "done N of M" with
+Top to bottom (common layout of every experiment repo): title; the summary box (LEFT = RUNNING + FAILED + WAITING,
+finish time in KST, nodes and GPUs working); the stage table (done/total, running, left, failed, finish per stage,
+total row = box); then the details: this node; (1) time left as a range with the KST clock; (2) per block "done N of M" with
 how many are running / can start / restart by themselves / waiting / STOPPED; (3) every unfinished task grouped by
 what happens next (STOPPED with the last error, running with node, progress and time left, restart, can start,
 waiting for which earlier step); (4) generators and the study x seed x condition grid, then the generator pilot
@@ -10,7 +12,7 @@ judged so far, calibration agreement, optional studies left out); (5) live nodes
 does and why idle
 ones are idle, and how many more nodes would finish sooner; (6) health: old code on a node, unreadable
 records, disk, peak GPU memory, stuck tasks, failure history, throughput; (7) recently finished tasks, measured
-against planned; (8) interim pass@1 per study, phase and condition. Every number is a count over one task model, and
+against planned; (8) a pointer to `run.sh report` for results (status shows progress only). Every number is a count over one task model, and
 check_screen() compares the stage lines, the list and the grid and prints a red line if they disagree.
 """
 from __future__ import annotations
@@ -27,7 +29,8 @@ import textwrap
 import time
 
 COLOR = False   # set by the CLI only when stdout is a terminal (never in logs, pipes or tests)
-STYLE = {"done": "34", "ok": "32", "run": "1;32", "bad": "1;31", "warn": "33", "dim": "2", "head": "1", "info": "36"}
+STYLE = {"done": "34", "ok": "32", "run": "1;32", "bad": "1;31", "warn": "33", "dim": "2", "head": "1", "info": "36",
+         "left": "1;33", "green": "32", "box": "1"}
 STATES = ("done", "running", "ready", "retrying", "waiting", "person")
 STATE_WORDS = (("running", "running"), ("ready", "can start"), ("retrying", "restart by themselves"),
                ("waiting", "waiting"), ("person", "STOPPED"))
@@ -818,28 +821,6 @@ def recent_lines(model, width, n=8):
     return out
 
 
-def results_lines(model, ctx, width):
-    """Interim pass@1 means per study, phase and condition from the finished evaluations (preview, not a result)."""
-    table = {}
-    for r in model["records"]:
-        if r["kind"] != "eval" or r["state"] != "done":
-            continue
-        c = ctx.complete(r["id"]) or {}
-        if c.get("pass@1") is None:
-            continue
-        p = r["task"]["params"]
-        table.setdefault((p["study"], p["phase"]), {}).setdefault(p["condition"], []).append(float(c["pass@1"]))
-    if not table:
-        return []
-    out = [paint(" interim pass@1 (mean over finished evaluations; a preview, not the analysis)", "head")]
-    for (study, phase), arms in table.items():
-        cells = [f"{a} {100 * sum(v) / len(v):.1f}% (n {len(v)})" for a, v in sorted(arms.items())]
-        for part in wrap(f"   {study} after {phase.upper()}: " + " · ".join(cells), width, "          "):
-            out.append(part)
-    out.append(paint("   tests H1-H4 with Holm: bash scripts/run.sh report", "dim"))
-    return out
-
-
 def pilot_lines(model, ctx, width):
     """The generator pilot and the judge: settings sampled and judged, the decision and gate when made, the settings
     the main study uses, calibration agreement, mean approach count so far, optional studies left out."""
@@ -1027,6 +1008,138 @@ def check_screen(model, top, listed, drawn):
     return out
 
 
+# ================================================================ summary box and stage table (common layout)
+START_COMMAND = "bash scripts/run.sh   (on each node)"
+REPORT_COMMAND = "bash scripts/run.sh report"
+
+
+def kst_full(t):
+    return time.strftime("%Y-%m-%d %H:%M", time.gmtime(t + 9 * 3600))
+
+
+def summary_counts(records):
+    """LEFT = total - done = RUNNING + FAILED + WAITING. FAILED: failed or lost tasks that need a person (STOPPED) or
+    a retry (restart by themselves); WAITING: can start now or waiting for an earlier step."""
+    n = {s: 0 for s in STATES}
+    for r in records:
+        n[r["state"]] += 1
+    total = len(records)
+    out = {"total": total, "done": n["done"], "left": total - n["done"], "running": n["running"],
+           "failed": n["person"] + n["retrying"], "waiting": n["ready"] + n["waiting"]}
+    return out
+
+
+def finish_range(model, ids=None):
+    """(low, high) seconds from now until the given unfinished tasks (all when None) are done, from the measured
+    schedule; None when unknown (no live worker, or no measured run yet)."""
+    e = model.get("eta")
+    if e is None or model.get("overall") is None:
+        return None
+    if ids is None:
+        return e["low"], e["high"]
+    lo = max((e["low_ends"].get(i, 0.) for i in ids), default=0.)
+    hi = max((e["high_ends"].get(i, 0.) for i in ids), default=0.)
+    if lo <= 0:
+        return None
+    return lo, max(lo, hi)
+
+
+def finish_text(now, rng):
+    if rng is None:
+        return "unknown"
+    lo, hi = rng
+    if math.isinf(hi):
+        return "never (no 2-GPU worker)"
+    a, b = kst(now + lo), kst(now + hi)
+    return a if a == b else f"{a}–{b[6:] if a[:5] == b[:5] else b}"
+
+
+def hours_text(lo, hi):
+    a, b = span(lo), span(hi)
+    return a if a == b else f"{a}–{b}"
+
+
+def box_lines(model, c=None):
+    """The two-line summary box: the first thing on the screen after the title."""
+    now = model["now"]
+    c = c or summary_counts(model["records"])
+    bar = paint("┃", "box")
+    nums = (f"{paint('LEFT ' + format(c['left'], ',') + ' of ' + format(c['total'], ','), 'left')}   "
+            f"{paint('RUNNING ' + format(c['running'], ','), 'run')}   "
+            f"{paint('DONE ' + format(c['done'], ','), 'green')}   "
+            f"{paint('FAILED ' + format(c['failed'], ','), 'bad' if c['failed'] else 'dim')}   "
+            f"WAITING {c['waiting']:,}")
+    out = [f"{bar} {nums}"]
+    if c["total"] and c["left"] == 0:
+        last = max((m["t"] for m in model["measured"] if m.get("t")), default=None)
+        out.append(f"{bar} " + paint(f"ALL DONE {c['done']:,} of {c['total']:,} · last task finished "
+                                     f"{kst(last) + ' KST' if last else 'unknown'} · results: {REPORT_COMMAND}", "ok"))
+        return out
+    if c["running"] == 0:
+        out.append(f"{bar} " + paint(f"no node is working · start: {START_COMMAND}", "bad"))
+        return out
+    live = [w for w in model["workers"] if w["state"] in ("running", "busy", "starting", "idle")]
+    hosts = {w["host"] for w in live}
+    gpus = sum(w["gpus"] for w in model["workers"] if w["state"] == "running")
+    where = f"{plural(len(hosts), 'node')}, {gpus} GPU{'' if gpus == 1 else 's'} working"
+    rng = finish_range(model)
+    if rng is None:
+        when = "finish unknown (no measured run yet)"
+    elif math.isinf(rng[1]):
+        when = "finish never: 2-GPU tasks left but no 2-GPU worker (run with PAIRS=1)"
+    else:
+        when = f"finish {finish_text(now, rng)} KST (in {hours_text(*rng)})"
+    out.append(f"{bar} {when} · {where}")
+    return out
+
+
+def stage_rows(model):
+    """[(stage, done, total, running, left, failed, finish text)] per block, then the total row."""
+    now = model["now"]
+    rows = []
+    for b, label, _ in BLOCKS:
+        recs = [r for r in model["records"] if r["block"] == b]
+        if not recs:
+            continue
+        c = summary_counts(recs)
+        todo = [r["id"] for r in recs if r["state"] != "done"]
+        fin = "done" if not todo else finish_text(now, finish_range(model, todo))
+        rows.append((label, c["done"], c["total"], c["running"], c["left"], c["failed"], fin))
+    known = {b for b, _, _ in BLOCKS}
+    extra = [r for r in model["records"] if r["block"] not in known]
+    if extra:
+        c = summary_counts(extra)
+        rows.append(("other", c["done"], c["total"], c["running"], c["left"], c["failed"], "unknown"))
+    t = [sum(r[k] for r in rows) for k in range(1, 6)]
+    c = summary_counts(model["records"])
+    fin = "done" if not c["left"] else finish_text(now, finish_range(model))
+    rows.append(("total", *t, fin))
+    return rows
+
+
+def stage_table_lines(model, rows=None):
+    rows = rows or stage_rows(model)
+    out = [paint(f" {'stage':<16} {'done/total':>12} {'running':>8} {'left':>7} {'failed':>7}   finish (KST)", "head")]
+    for name, done, total, running, left, failed, fin in rows:
+        line = (f" {name:<16} {f'{done:,}/{total:,}':>12} {running:>8,} {left:>7,} {failed:>7,}   {fin}")
+        style = "head" if name == "total" else "bad" if failed else "run" if running else "done" if not left else None
+        out.append(paint(line, style))
+    return out
+
+
+def box_check(c, rows):
+    """The box arithmetic and the table's total row against the box; empty when they agree."""
+    out = []
+    if c["left"] != c["running"] + c["failed"] + c["waiting"]:
+        out.append(f"LEFT {c['left']} != RUNNING {c['running']} + FAILED {c['failed']} + WAITING {c['waiting']}")
+    if c["left"] != c["total"] - c["done"]:
+        out.append(f"LEFT {c['left']} != total {c['total']} - DONE {c['done']}")
+    t = rows[-1]
+    if (t[1], t[2], t[3], t[4], t[5]) != (c["done"], c["total"], c["running"], c["left"], c["failed"]):
+        out.append(f"stage table total {t[1]}/{t[2]} running {t[3]} left {t[4]} failed {t[5]} differs from the box")
+    return out
+
+
 # ================================================================ screen
 def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=None, ctx=None):
     import shutil
@@ -1037,11 +1150,17 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
     records = model["records"]
     runs = Path(model["runs"])
     work = runs.resolve().parent
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
     mine = [r for r in records if r["state"] == "running" and r["host"] == host]
     gpu_line = " ".join(f"{i}:{u}%/{m / 1024:.0f}G" for i, u, m in gpus) if gpus else "unknown"
-    out = [paint(f"sft-diffusion-rl status · {code_version(root or Path(__file__).resolve().parents[2])} · {stamp}", "head"),
-           paint(str(runs.resolve()), "dim"),
+    counts = summary_counts(records)
+    rows = stage_rows(model)
+    out = [paint(f"sft-diffusion-rl status · code {code_version(root or Path(__file__).resolve().parents[2])} · "
+                 f"{kst_full(now)} KST", "head"),
+           paint(str(runs.resolve()), "dim")]
+    out += box_lines(model, counts) + [""] + stage_table_lines(model, rows)
+    box_broken = box_check(counts, rows)
+    out += [paint("   ✗ box check: " + x, "bad") for x in box_broken]
+    out += ["",
            f"this node ({host}): " + (paint(f"{len(mine)} task(s): " + "; ".join(
                f"{r['id']} · {progress_words(r)} · {left_words(r)}" for r in mine[:2]) +
                (" …" if len(mine) > 2 else ""), "run") if mine else "no task here") + f" · GPU util/memory {gpu_line}"]
@@ -1086,7 +1205,7 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
     out += model_lines(ctx, width) + ([""] if ctx is not None else [])
 
     # 2. stages
-    out.append(paint(" stages", "head"))
+    out.append(paint(" stages by what happens next", "head"))
     counts = stage_counts(model)
     top = {}
     for b, _, _ in BLOCKS:
@@ -1127,12 +1246,9 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
     recent = recent_lines(model, width)
     if recent:
         out += [""] + recent
-    if ctx is not None:
-        results = results_lines(model, ctx, width)
-        if results:
-            out += [""] + results
+    out += ["", paint(f" results: {REPORT_COMMAND}", "dim")]
 
-    broken = check_screen(model, top, listed, drawn)
+    broken = check_screen(model, top, listed, drawn) + box_broken
     if broken:
         out.append(paint(f" ✗ screen counts disagree ({len(broken)}): report this; the queue itself is not changed", "bad"))
         out += [paint(clip("   " + x, width), "bad") for x in broken[:8]]

@@ -6,7 +6,7 @@
 #                                        stops this node's workers and releases their tasks (another node or a
 #                                        restart resumes them from their last checkpoint). Starting it clears the
 #                                        failure records, so STOPPED tasks are tried again after a fix.
-#   bash scripts/run.sh status [--watch [s]] [--all-nodes]   time left (KST), stages, unfinished tasks by what
+#   bash scripts/run.sh status [--watch [s]] [--all-nodes]   summary box and stage table, then time left (KST), stages, unfinished tasks by what
 #                                        happens next, generators, study x seed x condition grid, nodes (V8 layout)
 #   bash scripts/run.sh report           one text file (status, pilot decision, intersection difficulty, judge
 #                                        calibration, H1-H4 with Holm, secondary, exploratory tracking, per-seed values,
@@ -24,8 +24,8 @@ GV=${GROUP_VOLUME:-/group-volume}
 if [ -z "${SDRL_USER:-}" ]; then   # this user's folder on the group volume: login name, else the folder this uid owns
   SDRL_USER=$(id -un)
   if [ ! -d "$GV/$SDRL_USER" ]; then
-    own=$(find "$GV" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" 2>/dev/null | head -1)
-    [ -n "$own" ] && SDRL_USER=$(basename "$own")
+    own=$(find "$GV" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" 2>/dev/null | head -1 || true)
+    if [ -n "$own" ]; then SDRL_USER=$(basename "$own"); fi
   fi
 fi
 WORK=${SDRL_WORK:-$GV/$SDRL_USER/sft-diffusion-rl}
