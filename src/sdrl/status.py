@@ -1220,10 +1220,38 @@ def nodes_line(model):
     return paint(text, None if working else "warn")
 
 
+def node_task_lines(model, width):
+    """Which node holds what: one cell per node (stage x count of its running tasks), packed into columns."""
+    label = {b: name for b, name, _ in BLOCKS}
+    index = model.get("index") or {r["id"]: r for r in model["records"]}
+    hosts = {}
+    for w in model["workers"]:
+        hosts.setdefault(w["host"], []).append(w)
+    cells = []
+    for h in sorted(hosts, key=natural):
+        ws = hosts[h]
+        from collections import Counter
+        what = Counter(label.get(index[t]["block"], index[t]["block"]) for w in ws if w["state"] == "running"
+                       for t in w.get("tasks") or [] if t in index)
+        if what:
+            cells.append((h + " " + ", ".join(f"{k} ×{n}" for k, n in what.most_common()), None))
+        elif any(w["state"] in ("idle", "busy", "starting") for w in ws):
+            cells.append((h + " idle", "warn"))
+    if not cells:
+        return []
+    cw = max(len(c) for c, _ in cells) + 3
+    per = max(1, (width - 3) // cw)
+    out = []
+    for i in range(0, len(cells), per):
+        row = cells[i:i + per]
+        out.append("   " + "".join(paint(f"{c:<{cw}}" if j < len(row) - 1 else c, st) for j, (c, st) in enumerate(row)))
+    return out
+
+
 def bottom_screen(model, head, counts, rows, broken, hung, width):
     """head (title, and with --full every detail section), then the core at the bottom where the terminal shows it:
     needs attention, nodes line, stage table, and the summary box as the last two lines."""
-    out = list(head) + attention_lines(model, broken, hung, width) + [nodes_line(model), ""]
+    out = list(head) + attention_lines(model, broken, hung, width) + [nodes_line(model)] + node_task_lines(model, width) + [""]
     out += stage_table_lines(model, rows) + [""] + box_lines(model, counts)
     return "\n".join(out) + "\n"
 

@@ -117,7 +117,7 @@ def test_default_screen_50_nodes_400_tasks():
     for n in range(50):
         host = f"n{n:02d}"
         for g in range(8):
-            workers.append({"host": host, "state": "running", "gpus": 1, "age": 10.})
+            workers.append({"host": host, "state": "running", "gpus": 1, "age": 10., "tasks": [f"grpo/{host}/g{g}"]})
             r = {"id": f"grpo/{host}/g{g}", "block": "grpo", "state": "running", "gpus": 1, "deps": [], "host": host,
                  "quiet": 4000. if n < 12 and g == 0 else 60., "progress": {}, "left_s": 600.}
             records.append(r)
@@ -146,5 +146,6 @@ def test_default_screen_50_nodes_400_tasks():
     assert " needs attention (42)" in screen
     assert " nodes 50 working · 3 idle (n50 n51 n52) · 2 silent >30 min (n53 n54)" in screen
     assert "grpo/n0" not in screen   # no per-task running lines
+    assert "n00 GRPO ×8" in screen and "n49 GRPO ×8" in screen and "n50 idle" in screen   # what each node holds
     assert lines[-2].startswith("┃ LEFT 930 of 932   RUNNING 400   DONE 2   FAILED 30   WAITING 500")
     assert lines[-1] == "┃ finish unknown (no measured run yet) · 50 nodes, 400 GPUs working"
