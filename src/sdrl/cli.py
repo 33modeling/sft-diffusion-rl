@@ -3,7 +3,7 @@
   queue dry-run         every task with its state, GPU count and estimated hours; totals per block
   queue run             run tasks one at a time in this process (stops at the first error)
   queue worker          leased tasks shared with every other worker on every node (--wait: until the queue is done)
-  queue status          the V8 status screen (--watch [s] refreshes, --all-nodes lists gone workers)
+  queue status          needs attention, nodes, stage table, summary box last (--full, --watch [s], --all-nodes)
   queue retry-failed    clear failure records (run.sh does this when it starts)
   analyze               runs/analysis/analysis.json
   report --out FILE     one text file: status, analysis H1-H4 with Holm, diversity tables, per-seed values,
@@ -32,9 +32,9 @@ def visible_gpus():
         return 1
 
 
-def status_text(ctx, leases, all_nodes=False):
+def status_text(ctx, leases, all_nodes=False, full=False):
     from .grid import format_status, status
-    return format_status(status(ctx, leases, log_dir=os.environ.get("SDRL_LOG_DIR")), all_nodes=all_nodes)
+    return format_status(status(ctx, leases, log_dir=os.environ.get("SDRL_LOG_DIR")), all_nodes=all_nodes, full=full)
 
 
 def main(argv=None):
@@ -51,6 +51,7 @@ def main(argv=None):
     queue.add_argument("--all", action="store_true")
     queue.add_argument("--watch", nargs="?", const=5., type=float, default=None, metavar="SECONDS")
     queue.add_argument("--all-nodes", action="store_true")
+    queue.add_argument("--full", action="store_true", help="status: every detail section (default: the short screen)")
     sub.add_parser("analyze").add_argument("--out", default=None)
     rep = sub.add_parser("report")
     rep.add_argument("--out", required=True)
@@ -90,7 +91,7 @@ def main(argv=None):
         parts = [f"== sft-diffusion-rl report {time.strftime('%Y-%m-%dT%H:%M:%S%z')} code "
                  f"{code_version(Path(__file__).resolve().parents[2])}", "", "== status"]
         try:
-            parts.append(status_text(ctx, leases))
+            parts.append(status_text(ctx, leases, full=True))
         except Exception as error:  # noqa: BLE001 - the report is still written
             parts.append(f"(status failed: {type(error).__name__}: {error})")
         try:
@@ -160,12 +161,12 @@ def main(argv=None):
         from . import status as screen
         screen.COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
         if args.watch is None:
-            sys.stdout.write(status_text(ctx, leases, args.all_nodes))
+            sys.stdout.write(status_text(ctx, leases, args.all_nodes, args.full))
             return
         try:
             while True:
-                text = status_text(ctx, leases, args.all_nodes)
-                sys.stdout.write("\033[H\033[2J\033[3J" + text + f"\n(refresh every {int(args.watch)}s · Ctrl-C to stop)\n")
+                text = status_text(ctx, leases, args.all_nodes, args.full)
+                sys.stdout.write("\033[H\033[2J\033[3J" + text)   # the box stays the last lines
                 sys.stdout.flush()
                 time.sleep(max(1., args.watch))
         except KeyboardInterrupt:

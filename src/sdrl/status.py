@@ -1,9 +1,12 @@
 """`sdrl queue status` (bash scripts/run.sh status): the queue on one screen, laid out like the V8 status screen
 (copied from opdgrid.status and adapted). Read-only: no lease, failure or queue writes.
 
-Top to bottom (common layout of every experiment repo): title; the summary box (LEFT = RUNNING + FAILED + WAITING,
-finish time in KST, nodes and GPUs working); the stage table (done/total, running, left, failed, finish per stage,
-total row = box); then the details: this node; (1) time left as a range with the KST clock; (2) per block "done N of M" with
+Default screen (common layout of every experiment repo; about 30 lines for any number of nodes and tasks), with the
+key numbers at the bottom where the terminal shows them: title; needs attention (failed, stopped and hung tasks
+grouped by error; red lines for real problems only); one nodes line (working, idle and silent node names); the stage
+table (done/total, running, left, failed, finish per stage; total row = box); the summary box as the last two lines
+(LEFT = RUNNING + FAILED + WAITING, finish time in KST, nodes and GPUs working). `status --full` (and the report)
+puts every detail section between the title and that bottom block: path, this node; (1) time left as a range with the KST clock; (2) per block "done N of M" with
 how many are running / can start / restart by themselves / waiting / STOPPED; (3) every unfinished task grouped by
 what happens next (STOPPED with the last error, running with node, progress and time left, restart, can start,
 waiting for which earlier step); (4) generators and the study x seed x condition grid, then the generator pilot
@@ -1060,7 +1063,7 @@ def hours_text(lo, hi):
 
 
 def box_lines(model, c=None):
-    """The two-line summary box: the first thing on the screen after the title."""
+    """The two-line summary box: the last two lines of the screen."""
     now = model["now"]
     c = c or summary_counts(model["records"])
     bar = paint("┃", "box")
@@ -1078,8 +1081,7 @@ def box_lines(model, c=None):
     if c["running"] == 0:
         out.append(f"{bar} " + paint(f"no node is working · start: {START_COMMAND}", "bad"))
         return out
-    live = [w for w in model["workers"] if w["state"] in ("running", "busy", "starting", "idle")]
-    hosts = {w["host"] for w in live}
+    hosts = {w["host"] for w in model["workers"] if w["state"] == "running"}   # same count as the nodes line
     gpus = sum(w["gpus"] for w in model["workers"] if w["state"] == "running")
     where = f"{plural(len(hosts), 'node')}, {gpus} GPU{'' if gpus == 1 else 's'} working"
     rng = finish_range(model)
@@ -1140,8 +1142,96 @@ def box_check(c, rows):
     return out
 
 
+ATTENTION_MAX = 8
+NAMES_MAX = 8
+SILENT_HOST_SECONDS = 1800   # a node whose workers have not written a heartbeat for this long
+FORGET_HOST_SECONDS = 86400  # nodes gone longer than this are not listed at all
+
+
+def last_error(r):
+    why = str(r.get("why") or "?")
+    return why.split("last error: ", 1)[1] if "last error: " in why else why
+
+
+def names(items):
+    items = sorted(set(items), key=natural)
+    return " ".join(items[:NAMES_MAX]) + (f" +{len(items) - NAMES_MAX}" if len(items) > NAMES_MAX else "")
+
+
+def attention_lines(model, broken, hung, width):
+    """Failed, stopped and hung tasks grouped by error (one line per error, with a count and the nodes), then red
+    lines for real problems only (STOP requested, screen counts disagree, hung task on this node)."""
+    groups = {}
+    for r in model["records"]:
+        if r["state"] in ("person", "retrying"):
+            tag = "STOPPED" if r["state"] == "person" else "retrying"
+            key = (tag, last_error(r)[:100])
+        elif r["state"] == "running" and (r.get("quiet") or 0) > QUIET_SECONDS:
+            key = ("hung?", f"no progress record > {QUIET_SECONDS // 60} min")
+        else:
+            continue
+        groups.setdefault(key, []).append(r)
+    order = {"STOPPED": 0, "hung?": 1, "retrying": 2}
+    items = sorted(groups.items(), key=lambda kv: (order[kv[0][0]], -len(kv[1]), kv[0][1]))
+    out = []
+    for (tag, err), rs in items[:ATTENTION_MAX]:
+        if len(rs) == 1:
+            r = rs[0]
+            out.append(clip(f"   {r['id']} · {r.get('host') or '?'} · {tag}: {err}", width))
+        else:
+            out.append(clip(f"   {len(rs)}× {tag}: {err} · {names(r.get('host') or '?' for r in rs)}", width))
+    if len(items) > ATTENTION_MAX:
+        rest = sum(len(rs) for _, rs in items[ATTENTION_MAX:])
+        out.append(f"   +{len(items) - ATTENTION_MAX} more errors ({rest} tasks; status --full)")
+    real = []
+    if (Path(model["runs"]) / "STOP").exists():
+        real.append(" STOP REQUESTED: workers stop after their current task (starting run.sh again clears it)")
+    if broken:
+        real.append(f" ✗ screen counts disagree: {broken[0]}" + (f" (+{len(broken) - 1} more)" if len(broken) > 1 else ""))
+    real += hung[:2]
+    n = sum(len(rs) for _, rs in items)
+    if not out and not real:
+        return []
+    return [paint(f" needs attention ({n})", "bad")] + out + [paint(clip(x, width), "bad") for x in real]
+
+
+def nodes_line(model):
+    """One line for any number of nodes: how many work, which are idle, which went silent."""
+    hosts = {}
+    for w in model["workers"]:
+        hosts.setdefault(w["host"], []).append(w)
+    working, idle, silent = [], [], []
+    for h, ws in hosts.items():
+        if any(w["state"] == "running" for w in ws):
+            working.append(h)
+        elif any(w["state"] in ("idle", "busy", "starting") for w in ws):
+            idle.append(h)
+        elif not all(w["state"] == "finished" for w in ws):
+            age = min(w["age"] for w in ws)
+            if SILENT_HOST_SECONDS < age < FORGET_HOST_SECONDS:
+                silent.append(h)
+    if not (working or idle or silent):
+        return " nodes 0 working"
+    text = f" nodes {len(working)} working"
+    if idle:
+        text += f" · {len(idle)} idle ({names(idle)})"
+    if silent:
+        text += f" · {len(silent)} silent >{SILENT_HOST_SECONDS // 60} min ({names(silent)})"
+    return paint(text, None if working else "warn")
+
+
+def bottom_screen(model, head, counts, rows, broken, hung, width):
+    """head (title, and with --full every detail section), then the core at the bottom where the terminal shows it:
+    needs attention, nodes line, stage table, and the summary box as the last two lines."""
+    out = list(head) + attention_lines(model, broken, hung, width) + [nodes_line(model), ""]
+    out += stage_table_lines(model, rows) + [""] + box_lines(model, counts)
+    return "\n".join(out) + "\n"
+
 # ================================================================ screen
-def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=None, ctx=None):
+def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=None, ctx=None, full=False):
+    """Title, (full=True: every detail section), needs attention, nodes line, stage table, summary box last.
+    The default screen stays about 30 lines for any number of nodes and tasks; per-task and per-node lines are
+    only in full (status --full, and the report)."""
     import shutil
     now = model["now"]
     width = width or max(80, min(shutil.get_terminal_size((120, 40)).columns, 170))
@@ -1152,15 +1242,12 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
     work = runs.resolve().parent
     mine = [r for r in records if r["state"] == "running" and r["host"] == host]
     gpu_line = " ".join(f"{i}:{u}%/{m / 1024:.0f}G" for i, u, m in gpus) if gpus else "unknown"
-    counts = summary_counts(records)
+    box_counts = summary_counts(records)
     rows = stage_rows(model)
-    out = [paint(f"sft-diffusion-rl status · code {code_version(root or Path(__file__).resolve().parents[2])} · "
-                 f"{kst_full(now)} KST", "head"),
-           paint(str(runs.resolve()), "dim")]
-    out += box_lines(model, counts) + [""] + stage_table_lines(model, rows)
-    box_broken = box_check(counts, rows)
-    out += [paint("   ✗ box check: " + x, "bad") for x in box_broken]
-    out += ["",
+    title = paint(f"sft-diffusion-rl status · code {code_version(root or Path(__file__).resolve().parents[2])} · "
+                  f"{kst_full(now)} KST", "head")
+    box_broken = box_check(box_counts, rows)
+    out = [paint(str(runs.resolve()), "dim"),
            f"this node ({host}): " + (paint(f"{len(mine)} task(s): " + "; ".join(
                f"{r['id']} · {progress_words(r)} · {left_words(r)}" for r in mine[:2]) +
                (" …" if len(mine) > 2 else ""), "run") if mine else "no task here") + f" · GPU util/memory {gpu_line}"]
@@ -1230,6 +1317,17 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
 
     out += pilot_lines(model, ctx, width) + [""]
 
+    broken = check_screen(model, top, listed, drawn) + box_broken
+    idle = gpus is not None and len(gpus) > 0 and not any(u >= 10 for _, u, _ in gpus)
+    hung = []
+    for r in mine:
+        p_age = now - r["progress"]["time"] if (r.get("progress") or {}).get("time") else None
+        if idle and p_age is not None and p_age > 1800:
+            hung.append(f" WARNING {r['id']}: no progress record for {age_text(p_age)} and this node's GPUs "
+                        "are idle (hung? stop that worker and run the same command again)")
+    if not full:
+        return bottom_screen(model, [title], box_counts, rows, broken, hung, width)
+
     # 5. nodes
     wanted = sum(r["state"] in ("running", "ready", "retrying") for r in records)
     out += node_lines(model, width, wanted, all_nodes)
@@ -1248,14 +1346,7 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
         out += [""] + recent
     out += ["", paint(f" results: {REPORT_COMMAND}", "dim")]
 
-    broken = check_screen(model, top, listed, drawn) + box_broken
     if broken:
         out.append(paint(f" ✗ screen counts disagree ({len(broken)}): report this; the queue itself is not changed", "bad"))
         out += [paint(clip("   " + x, width), "bad") for x in broken[:8]]
-    idle = gpus is not None and len(gpus) > 0 and not any(u >= 10 for _, u, _ in gpus)
-    for r in mine:
-        p_age = now - r["progress"]["time"] if (r.get("progress") or {}).get("time") else None
-        if idle and p_age is not None and p_age > 1800:
-            out.append(paint(clip(f" WARNING {r['id']}: no progress record for {age_text(p_age)} and this node's GPUs "
-                                  "are idle (hung? stop that worker and run the same command again)", width), "bad"))
-    return "\n".join(out) + "\n"
+    return bottom_screen(model, [title] + out + [""], box_counts, rows, broken, hung, width)

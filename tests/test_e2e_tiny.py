@@ -157,7 +157,7 @@ def test_analysis_report_and_status(finished):
                  "H3 SFT approaches", "H3 sec. SFT approaches_common", "H4 AUC", "sec. pass@1 GRPO B > E",
                  "exploratory: every 1 RL updates", "judge calibration", "== intermediate records", "check: ok"):
         assert part in text, part
-    screen = format_status(status(ctx, Leases(ctx.runs)), gpus=[], host="here", width=140)
+    screen = format_status(status(ctx, Leases(ctx.runs)), gpus=[], host="here", width=140, full=True)
     assert "not finished 0 of" in screen and "screen counts disagree" not in screen
     assert "generator pilot and approach judge" in screen and "main study uses: Dream" in screen
     assert "judge calibration" in screen

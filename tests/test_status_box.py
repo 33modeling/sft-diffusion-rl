@@ -1,5 +1,6 @@
-"""The summary box and stage table at the top of `run.sh status` (common layout): LEFT = RUNNING + FAILED + WAITING,
-LEFT = total - DONE, and the stage table's total row equals the box; on a fixture model and on the real queue."""
+"""The bottom of `run.sh status` (common layout): needs attention grouped by error, one nodes line, the stage table and
+the summary box as the last two lines; LEFT = RUNNING + FAILED + WAITING, LEFT = total - DONE, the table's total row
+equals the box; the default screen stays about 30 lines with 50 nodes and 400 running tasks."""
 import re
 import time
 
@@ -20,8 +21,8 @@ def model():
     ends = {i: 3600. * (1 + k % 5) for k, i in enumerate(left)}
     eta = {"low": 5 * 3600., "high": 7 * 3600., "slots": 24, "gpus": 24,
            "low_ends": ends, "high_ends": {i: v * 1.4 for i, v in ends.items()}}
-    workers = [{"host": f"node{k % 3}", "state": "running", "gpus": 1} for k in range(24)]
-    return {"now": now, "records": records, "measured": [], "workers": workers, "eta": eta, "overall": (1., 1.2, 9)}
+    workers = [{"host": f"node{k % 3}", "state": "running", "gpus": 1, "age": 10.} for k in range(24)]
+    return {"now": now, "runs": "/nonexistent-runs", "records": records, "measured": [], "workers": workers, "eta": eta, "overall": (1., 1.2, 9)}
 
 
 def test_box_arithmetic_on_fixture(model):
@@ -81,20 +82,69 @@ def test_box_on_real_queue_screen(tmp_path):
         ready = [t for t in tasks if not ctx.done(t) and all(ctx.complete(d) for d in t["deps"])]
         for _ in range(leases.max_failures):
             leases.record_failure(ready[0], RuntimeError("boom"))
-        screen = format_status(status(ctx, leases), gpus=[], host="here", width=150)
+        model = status(ctx, leases)
+        screen = format_status(model, gpus=[], host="here", width=150)
+        full = format_status(model, gpus=[], host="here", width=150, full=True)
     finally:
         grid.execute = orig
     lines = screen.splitlines()
     assert re.match(r"sft-diffusion-rl status · code \S+ · \d{4}-\d\d-\d\d \d\d:\d\d KST$", lines[0])
     m = re.match(r"┃ LEFT ([\d,]+) of ([\d,]+)   RUNNING ([\d,]+)   DONE ([\d,]+)   FAILED ([\d,]+)   WAITING ([\d,]+)$",
-                 lines[2])
-    assert m, lines[:4]
+                 lines[-2])
+    assert m, lines[-4:]
     left, total, running, done, failed, waiting = (int(x.replace(",", "")) for x in m.groups())
     assert total == len(tasks) and done == 5 and failed == 1 and running == 0
     assert left == total - done == running + failed + waiting
-    assert lines[3].startswith("┃ no node is working · start:")
-    t = next(x for x in lines if x.startswith(" total "))
-    assert re.search(rf" total +{done:,}/{total:,} +{running} +{left:,} +{failed} ", t)
-    assert lines.index(t) < next(i for i, x in enumerate(lines) if x.startswith("this node"))
-    assert "box check" not in screen and "screen counts disagree" not in screen
-    assert "results: bash scripts/run.sh report" in screen and "interim pass@1" not in screen
+    assert lines[-1].startswith("┃ no node is working · start:")
+    t = next(i for i, x in enumerate(lines) if x.startswith(" total "))
+    assert re.search(rf" total +{done:,}/{total:,} +{running} +{left:,} +{failed} ", lines[t]) and t == len(lines) - 4
+    assert any(x.startswith(" needs attention (1)") for x in lines) and any("STOPPED: RuntimeError: boom" in x for x in lines)
+    assert any(x.startswith(" nodes 0 working") for x in lines)
+    assert "this node" not in screen and " health" not in screen and len(lines) <= 32
+    assert "box check" not in screen and "screen counts disagree" not in screen and "interim pass@1" not in screen
+    # --full: every detail section between the title and the same bottom block, box still the last two lines
+    full_lines = full.splitlines()
+    assert "this node" in full and " health" in full and "results: bash scripts/run.sh report" in full
+    assert full_lines[-2:] == lines[-2:] and full_lines[0].startswith("sft-diffusion-rl status")
+    assert full_lines.index(next(x for x in full_lines if x.startswith(" total "))) == len(full_lines) - 4
+
+
+def test_default_screen_50_nodes_400_tasks():
+    """50 nodes x 8 workers, 400 running tasks, 30 failures with 2 errors, 12 hung tasks, 3 idle and 2 silent nodes."""
+    from sdrl import status as s
+    now = 1_800_000_000.
+    records, workers = [], []
+    for n in range(50):
+        host = f"n{n:02d}"
+        for g in range(8):
+            workers.append({"host": host, "state": "running", "gpus": 1, "age": 10.})
+            r = {"id": f"grpo/{host}/g{g}", "block": "grpo", "state": "running", "gpus": 1, "deps": [], "host": host,
+                 "quiet": 4000. if n < 12 and g == 0 else 60., "progress": {}, "left_s": 600.}
+            records.append(r)
+    for n in range(50, 53):
+        workers.append({"host": f"n{n:02d}", "state": "idle", "gpus": 1, "age": 10.})
+    for n in range(53, 55):
+        workers.append({"host": f"n{n:02d}", "state": "gone", "gpus": 1, "age": 7200.})
+    for k in range(30):
+        err = "CUDA out of memory" if k < 20 else "NaN loss at update 37"
+        records.append({"id": f"sft/x/{k}", "block": "sft", "state": "person", "gpus": 1, "deps": [],
+                        "host": f"n{k % 7:02d}", "why": f"failed 2 times, no more automatic retries · last error: {err}"})
+    records += [{"id": f"sft/w/{k}", "block": "sft", "state": "waiting", "gpus": 1, "deps": []} for k in range(500)]
+    records += [{"id": f"data/{k}", "block": "data", "state": "done", "gpus": 1, "deps": []} for k in range(2)]
+    model = {"now": now, "runs": "/nonexistent-runs", "records": records, "measured": [], "workers": workers,
+             "eta": None, "overall": None}
+    counts = s.summary_counts(records)
+    rows = s.stage_rows(model)
+    assert s.box_check(counts, rows) == []
+    screen = s.bottom_screen(model, ["sft-diffusion-rl status · code abc1234 · 2026-12-05 14:00 KST"], counts, rows,
+                             [], [], 120)
+    print(screen)
+    lines = screen.splitlines()
+    assert len(lines) <= 30, len(lines)
+    assert "20× STOPPED: CUDA out of memory · n00 n01 n02 n03 n04 n05 n06" in screen
+    assert "10× STOPPED: NaN loss at update 37" in screen and "12× hung?: no progress record > 30 min" in screen
+    assert " needs attention (42)" in screen
+    assert " nodes 50 working · 3 idle (n50 n51 n52) · 2 silent >30 min (n53 n54)" in screen
+    assert "grpo/n0" not in screen   # no per-task running lines
+    assert lines[-2].startswith("┃ LEFT 930 of 932   RUNNING 400   DONE 2   FAILED 30   WAITING 500")
+    assert lines[-1] == "┃ finish unknown (no measured run yet) · 50 nodes, 400 GPUs working"

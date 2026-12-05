@@ -6,7 +6,8 @@
 #                                        stops this node's workers and releases their tasks (another node or a
 #                                        restart resumes them from their last checkpoint). Starting it clears the
 #                                        failure records, so STOPPED tasks are tried again after a fix.
-#   bash scripts/run.sh status [--watch [s]] [--all-nodes]   summary box and stage table, then time left (KST), stages, unfinished tasks by what
+#   bash scripts/run.sh status [--full] [--watch [s]] [--all-nodes]   needs attention, nodes line, stage table, summary box
+#                                        last; --full adds time left (KST), stages, unfinished tasks by what
 #                                        happens next, generators, study x seed x condition grid, nodes (V8 layout)
 #   bash scripts/run.sh report           one text file (status, pilot decision, intersection difficulty, judge
 #                                        calibration, H1-H4 with Holm, secondary, exploratory tracking, per-seed values,

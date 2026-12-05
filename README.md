@@ -32,7 +32,7 @@ loss and mixed-reward fraction.
 ## Commands (repository root, on each of the 4 H100 nodes)
 
     bash scripts/run.sh                    # setup once (shared), then workers on all GPUs of this node; Ctrl-C stops
-    bash scripts/run.sh status [--watch]   # box (LEFT/RUNNING/DONE/FAILED/WAITING, finish KST), stage table, then details
+    bash scripts/run.sh status [--watch]   # needs attention, nodes, stage table, box (LEFT/RUNNING/DONE/FAILED/WAITING) last; --full: details
     bash scripts/run.sh report             # writes one text file and prints its path
 
 The same `bash scripts/run.sh` on every node: the nodes share one task queue through `$WORK` (file leases with

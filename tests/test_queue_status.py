@@ -91,7 +91,7 @@ def test_workers_share_the_queue_and_status_screen(ctx):
     from sdrl.grid import build_queue, format_status, run_queue, status
     from sdrl.lease import Leases
     leases = Leases(ctx.runs)
-    screen = format_status(status(ctx, leases), gpus=[], host="here", width=140)
+    screen = format_status(status(ctx, leases), gpus=[], host="here", width=140, full=True)
     n = len(build_queue(ctx))
     assert "no worker has started yet" in screen and f"not finished {n} of {n}" in screen
     assert "screen counts disagree" not in screen
@@ -114,7 +114,7 @@ def test_workers_share_the_queue_and_status_screen(ctx):
     for _ in range(leases.max_failures):
         leases.record_failure(ready[2], RuntimeError("CUDA out of memory"))
     model = status(ctx, leases)
-    screen = format_status(model, gpus=[("0", 97, 50000)], host="here", width=150)
+    screen = format_status(model, gpus=[("0", 97, 50000)], host="here", width=150, full=True)
     print(screen)
     assert "STOPPED — needs you (1)" in screen and "CUDA out of memory" in screen
     assert "will restart by itself" in screen and "running now (1)" in screen and "sampled 40 of 128" in screen
