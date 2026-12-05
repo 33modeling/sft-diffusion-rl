@@ -153,6 +153,25 @@ def spearman(x, y):
     return float(np.corrcoef(a, b)[0, 1])
 
 
+def holm_family(values, study, specs, seeds, alpha=0.05):
+    """{name: test} for specs = {name: (phase, metric, x, y)}, Holm-adjusted over the family only when every member
+    has a p-value (an incomplete or degenerate member leaves the family open)."""
+    out = {h: test(values, study, phase, m, x, y, seeds=seeds) for h, (phase, m, x, y) in specs.items()}
+    full = all(out[h]["p"] is not None for h in out)
+    adjusted = stats.holm({h: out[h]["p"] for h in out}) if full else {}
+    for h in out:
+        out[h]["p_holm"] = adjusted.get(h)
+        out[h]["supported"] = supported(out[h], alpha, "p_holm")
+    return out
+
+
+def primary_family(values, study, seeds, alpha=0.05):
+    """H1 (B > D) and H2 (B > C'), pass@1 after GRPO, Holm over {H1, H2}. Also read by the Planned Diffusion trigger
+    T2 (grid.planned_trigger_t2) on the same evaluation files."""
+    return holm_family(values, study, {"H1": ("grpo", "pass@1", "B", "D"), "H2": ("grpo", "pass@1", "B", "Cp")},
+                       seeds, alpha)
+
+
 def analyze(ctx):
     cfg = ctx.cfg
     values = collect(ctx)
@@ -163,14 +182,7 @@ def analyze(ctx):
         r = {"student": st["student"], "task": st["task"], "seeds": st["seeds"],
              "family": "primary" if name == "primary" else "replication (outside the primary family)"}
         seeds = st["seeds"]
-        r["H1"] = test(values, name, "grpo", "pass@1", "B", "D", seeds=seeds)
-        r["H2"] = test(values, name, "grpo", "pass@1", "B", "Cp", seeds=seeds)
-        # Holm over {H1, H2} only when both have a p-value (an incomplete or degenerate member leaves the family open)
-        both = r["H1"]["p"] is not None and r["H2"]["p"] is not None
-        adjusted = stats.holm({"H1": r["H1"]["p"], "H2": r["H2"]["p"]}) if both else {}
-        for h in ("H1", "H2"):
-            r[h]["p_holm"] = adjusted.get(h)
-            r[h]["supported"] = supported(r[h], alpha, "p_holm")
+        r.update(primary_family(values, name, seeds, alpha))
         r["secondary"] = {f"B > {label(y)}": test(values, name, "grpo", "pass@1", "B", y, seeds=seeds)
                           for y in ("C", "E", "A")}
         for v in r["secondary"].values():
@@ -216,7 +228,101 @@ def analyze(ctx):
     out["intermediate"] = intermediate(ctx)
     out["intermediate_check"] = check_intermediate(out["intermediate"], cfg)
     out["gpu_hours"] = gpu_hours(ctx)
+    out["planned"] = planned_analysis(ctx, values, alpha)
     return out
+
+
+def planned_analysis(ctx, values, alpha=0.05):
+    """Planned Diffusion follow-up (configs/prereg.json "planned_diffusion"): trigger, PD pilot decision, generator,
+    intersection, H5a/H5b (Holm over the pair), H6, recorded comparisons. None when the follow-up is disabled."""
+    from .grid import planned_cfg, planned_study, planned_trigger
+    cfg = ctx.cfg
+    P = planned_cfg(cfg)
+    if not P.get("enabled"):
+        return None
+    trig = planned_trigger(ctx)
+    res = {"trigger": {k: v for k, v in trig.items() if k != "recorded"}}
+    if not trig["fired"]:
+        return res
+    st = planned_study(cfg)
+    name, seeds = st["name"], st["seeds"]
+    vals = dict(values)
+    main = P.get("main_study", "primary")
+    for (s_, phase, cond, seed), c in values.items():   # A: the main study's A (no intersection in its data)
+        if s_ == main and cond == "A":
+            vals[(name, phase, "A", seed)] = c
+    res["H5"] = holm_family(vals, name, {"H5a": ("grpo", "pass@1", "B_PD", "Cp"),
+                                         "H5b": ("grpo", "pass@1", "B_PD", "D")}, seeds, alpha)
+    h6 = test(vals, name, "sft", "approaches", "B_PD", "Cp", seeds=seeds)
+    h6["supported"] = supported(h6, alpha)
+    res["H6"] = h6
+    rec = {"pass@1 GRPO B_PD > B": test(vals, name, "grpo", "pass@1", "B_PD", "B", seeds=seeds),
+           "AUC GRPO B_PD > C'": test(vals, name, "grpo", "auc", "B_PD", "Cp", seeds=seeds),
+           "AUC GRPO B_PD > D": test(vals, name, "grpo", "auc", "B_PD", "D", seeds=seeds),
+           "AUC GRPO B_PD - A > -1": test(vals, name, "grpo", "auc", "B_PD", "A", seeds=seeds, margin=1.0),
+           "approaches_common SFT B_PD - C'": test(vals, name, "sft", "approaches_common", "B_PD", "Cp", seeds=seeds)}
+    for v in rec.values():
+        v["supported"] = supported(v, alpha)
+    res["recorded"] = rec
+    table = {}
+    for (s_, phase, cond, seed), c in vals.items():
+        if s_ == name:
+            table.setdefault(f"{phase} {label(cond)}", {})[str(seed)] = {m: metric(c, m) for m in METRICS}
+    res["per_seed"] = table
+    tn = P["task"]
+    res["pilot"] = ctx.complete("planned/pilot/decide")
+    g = ctx.complete(f"planned/gen-sft/{tn}")
+    res["generator"] = None if g is None else {k: g.get(k) for k in (
+        "annotated", "kept", "kept_share", "examples", "dropped_longer_than_generation_length", "updates",
+        "loss_first", "loss_last", "attention")}
+    sel = ctx.complete(f"planned/select/{tn}/g{cfg['generation']['generation_seed']}")
+    res["intersection"] = None if sel is None else {k: sel.get(k) for k in ("pool", "intersection", "k", "difficulty",
+                                                                             "generators")}
+    return res
+
+
+def planned_text(r):
+    lines = ["\n== Planned Diffusion follow-up (docs/PLAN-planned-diffusion.md; registered 2026-12-05)"]
+    if not r:
+        return lines + ["  disabled (planned.enabled false)"]
+    t = r["trigger"]
+    if not t.get("fired"):
+        lines.append(f"  not triggered: T1 {t.get('T1', {}).get('state')}; T2 {t.get('T2', {}).get('state')}")
+        return lines
+    lines.append(f"  triggered by {', '.join(t.get('triggers') or [])} (T1: {json.dumps(t.get('T1'), default=str)[:300]};"
+                 f" T2: {json.dumps(t.get('T2'), default=str)[:300]})")
+    g = r.get("generator")
+    if g:
+        lines.append(f"  annotation kept {g['kept']} of {g['annotated']} ({fmt(100 * (g['kept_share'] or 0), 1)}%), "
+                     f"training examples {g['examples']} (longer than the generation length: "
+                     f"{g['dropped_longer_than_generation_length']}), {g['updates']} updates, loss "
+                     f"{fmt(g['loss_first'], 3)} -> {fmt(g['loss_last'], 3)}, attention {g['attention']}")
+    d = r.get("pilot")
+    if d:
+        lines.append(f"  PD pilot (floor {fmt(100 * d['floor'], 1)}%):")
+        for k, v in d["stats"].items():
+            lines.append(f"    {k:<20} accuracy {fmt(100 * v['accuracy'] if v['accuracy'] is not None else None, 1)}%  "
+                         f"approaches {fmt(v['approaches'])}  equation sets {fmt(v['equation_sets'])}  unfinished "
+                         f"{fmt(100 * v['unfinished'] if v['unfinished'] is not None else None, 1)}%")
+        gt = d["gate"]
+        lines.append(f"  chosen {d['chosen']}; gate vs C' ({d['ar_prime']}): {'passed' if gt['passed'] else 'FAILED'} — "
+                     f"approaches PD {fmt(gt['diffusion_approaches'])} vs C' {fmt(gt['ar_prime_approaches'])}"
+                     + ("" if gt["passed"] else " (negative result; the main PD comparison still runs)"))
+    i = r.get("intersection")
+    if i:
+        lines.append(f"  intersection (Dream, AR, AR', PD each >= k): {i['intersection']} of {i['pool']} problems")
+    if "H5" in r:
+        lines.append(test_line("H5a pass@1 GRPO B_PD-C'", r["H5"]["H5a"]))
+        lines.append(test_line("H5b pass@1 GRPO B_PD-D", r["H5"]["H5b"]))
+        lines.append(test_line("H6 SFT approaches B_PD-C'", r["H6"]))
+        lines.append("  recorded (unadjusted):")
+        for k, v in r["recorded"].items():
+            lines.append(test_line(k, v))
+        for key in sorted(r.get("per_seed") or {}):
+            for seed, v in sorted(r["per_seed"][key].items(), key=lambda x: int(x[0])):
+                lines.append(f"    {key:<12} s{seed:<4} p@1 {fmt(v['pass@1'])}  AUC {fmt(v['auc'])}  "
+                             f"appr {fmt(v['approaches'])}")
+    return lines
 
 
 def exploratory(ctx, values, st):
@@ -556,6 +662,7 @@ def report_text(result):
     if result.get("not_run"):
         lines.append(f"\n== studies not run: {result['not_run']} — " + "; ".join(
             f"{u.get('model')}: {u.get('error', '')[:200]}" for u in result.get("unavailable", [])))
+    lines += planned_text(result.get("planned"))
     lines.append("\n== generators")
     for k, v in result["generators"].items():
         lines.append(f"  {k}: {json.dumps(v, default=str)[:1500]}")

@@ -59,12 +59,15 @@ def make_ar(path, tokenizer, *, layers, seed):
 
 
 
-def make_dream(path, tokenizer, *, seed):
+def make_dream(path, tokenizer, *, seed, positions=None):
+    """positions: max_position_embeddings (default the fixture's 256; the Planned Diffusion tests need longer
+    sequences, character-level tags are long)."""
     sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
     from tiny_dream import TinyDreamConfig, TinyDreamModel
     torch.manual_seed(seed)
     config = TinyDreamConfig(vocab_size=len(tokenizer) + 3, mask_token_id=tokenizer.mask_token_id,
-                             eos_token_id=tokenizer.eos_token_id, pad_token_id=tokenizer.pad_token_id)
+                             eos_token_id=tokenizer.eos_token_id, pad_token_id=tokenizer.pad_token_id,
+                             **({"max_position_embeddings": positions} if positions else {}))
     config.auto_map = {"AutoConfig": "tiny_dream.TinyDreamConfig", "AutoModel": "tiny_dream.TinyDreamModel"}
     TinyDreamModel(config).save_pretrained(path)
     shutil.copy(ROOT / "tests" / "fixtures" / "tiny_dream.py", Path(path) / "tiny_dream.py")

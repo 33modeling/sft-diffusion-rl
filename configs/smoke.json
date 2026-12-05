@@ -18,5 +18,6 @@
  "eval": {"samples_sft": 4, "samples_grpo": 6, "pass1_samples": 2, "auc_k": 6, "limit": 3, "sample_batch": 16},
  "track": {"every": 1, "problems": 2, "samples": 2},
  "runtime": {"device": "cpu", "vocab_chunk": 7, "checkpoint_every": 1},
- "queue": {"min_free_gb": 0}
+ "queue": {"min_free_gb": 0},
+ "planned": {"enabled": false}
 }

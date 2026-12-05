@@ -41,7 +41,10 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           ("pilot", "generator pilot", "tasks"), ("generate", "generation", "shards"),
           ("select", "selection", "selections"), ("sft", "student SFT", "runs"), ("sft-eval", "SFT eval", "evaluations"),
           ("grpo", "GRPO", "runs"), ("grpo-eval", "GRPO eval", "evaluations"), ("judge", "approach judge", "tasks"),
-          ("track", "RL tracking", "tasks"))
+          ("track", "RL tracking", "tasks"),
+          # Planned Diffusion follow-up (listed only after a trigger fired; docs/PLAN-planned-diffusion.md)
+          ("pd-prep", "PD annotate+SFT", "tasks"), ("pd-pilot", "PD pilot", "tasks"),
+          ("pd-generate", "PD generation", "tasks"), ("pd-students", "PD students", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s
@@ -166,6 +169,8 @@ def parts_of(t):
         return p["study"], p["seed"], p["condition"]
     if t["block"] == "pilot":
         return None, None, "pilot"
+    if t["block"].startswith("pd-"):   # Planned Diffusion follow-up, before the student runs
+        return None, None, {"pd-prep": "PD annotate+SFT", "pd-pilot": "PD pilot"}.get(t["block"], "PD generation")
     if t["kind"] == "gen_sft":
         return None, None, f"fine-tune {p['generator']}/{p['task']}"
     if t["kind"] == "generate":
@@ -888,6 +893,17 @@ def pilot_lines(model, ctx, width):
             cells = [f"{a} {sum(v) / len(v):.2f} (n {len(v)})" for a, v in sorted(arms.items())]
             for part in wrap(f"   approaches {study} {phase}: " + " · ".join(cells), width, "          "):
                 out.append(part)
+    pd = [r for r in model["records"] if r["block"].startswith("pd-")]
+    if pd:
+        trig = read(runs / "sdrl" / "planned" / "trigger.json") or {}
+        dec = read(runs / "sdrl" / "planned" / "decision.json")
+        text = (f"   Planned Diffusion follow-up: triggered by {', '.join(trig.get('triggers') or ['(being recorded)'])}"
+                f" · {sum(r['state'] == 'done' for r in pd)} of {len(pd)} tasks done")
+        if dec:
+            g = dec["gate"]
+            text += (f" · PD pilot chose {dec['chosen']}, gate vs C' {'passed' if g['passed'] else 'FAILED (negative)'}")
+        for part in wrap(text, width, "          "):
+            out.append(paint(part, "info"))
     for path in sorted((runs / "sdrl" / "unavailable").glob("*.json")):
         u = read(path) or {}
         out.append(paint(clip(f"   left out: {u.get('model')} could not be downloaded ({u.get('error', '')[:120]}); "

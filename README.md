@@ -113,6 +113,12 @@ full MATH pool (levels 1-5, 7,479 problems; about 468 GPU-h) and the Dream pilot
 1,024 tokens. Nodes of 4 or 8 GPUs can be added freely (every task needs one GPU; run the same command on each node). With hundreds of GPUs the wall time is set by the longest dependency chain, about 8 hours by these estimates (generator SFT 0.9 h, a pilot shard 1.6 h, judge and decision, a generation shard 1 h, selection, student SFT 0.8 h, GRPO 2.3 h, evaluation 0.7 h); about 180 GPUs keep that chain the limit (1,392 GPU-h / 7.8 h). Shards are 25 problems in the pilot and 16 in generation so that many GPUs can share them (AR' shards hold 128 problems, one AR batch, because its "different method" prompts are drawn in rounds over the shard's own problems). The Dream figure is the least certain (sampling speed of the remote code at batch 64 is not measured). A smaller MATH
 pool (`tasks.math.pool_size`) would cut the largest item; it is not set because the design does not state one.
 
+## Next plan if Dream's diversity does not come out: Planned Diffusion (registered 2026-12-05)
+
+docs/PLAN-planned-diffusion.md (Korean). The queue adds it by itself when trigger T1 (the pilot gate failed for Dream
+and for infilling) or T2 (primary study: H1 or H2 not supported after Holm) holds; same three commands. About 778
+GPU-h more (PD generation over the MATH pool 562.5). Nothing of the main study changes.
+
 ## Layout
 
     src/sdrl/   grid.py (task queue + executors), lease.py, models.py, status.py (copied/adapted from opdgrid),
@@ -120,7 +126,7 @@ pool (`tasks.math.pool_size`) would cut the largest item; it is not set because 
                 pilot.py (pilot grid, selection rule, gate), judge.py (LLM judge, grouping, approach count),
                 diffusion.py (masked-diffusion loss), dream_compat.py (incl. float64 draws), runtime.py,
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
-                analysis.py, stats.py, cli.py
+                analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up)
     configs/    main.json, h100.json (pins), smoke.json (tiny settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)

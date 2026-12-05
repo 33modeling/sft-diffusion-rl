@@ -45,7 +45,7 @@ from .util import model_size, read_json, sha256_file, shuffled, stable_seed, tag
 PAIR = "sdrl"
 GENERATORS = ("diffusion", "ar")
 SOURCES = {"diffusion": "diffusion", "ar": "ar", "ar-div": "ar"}   # data source -> generator
-CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div"}
+CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planned"}   # B_PD: Planned Diffusion
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -426,49 +426,72 @@ def build_queue(ctx):
         out.append(task(f"select/{tn}/g{main_gs}", "select", "select", deps=deps, hours=e["select_hours"], task=tn,
                         gen_seed=main_gs, models=[cfg["eval"]["embedding_model"]]))
     # ---- students
-    E, T = cfg["eval"], cfg["track"]
     for st, cond, seed, gs in condition_runs(cfg, ctx):
-        tn, student = st["task"], st["student"]
-        pool_n = len(ctx.pool(tn)[0])
-        examples = pool_n * (1 if cond == "A" else 1 + 0.8 * k)
-        tokens = examples * cfg["student_sft"]["epochs"] * e["target_tokens_per_example"][tn]
-        sel = [] if cond == "A" else [f"select/{tn}/g{gs}"]
-        sid, rid = sft_id(st, cond, seed), grpo_id(st, cond, seed)
-        f = size_factor(cfg, student)
-        eval_set = cfg["tasks"][tn]["eval_set"]
-        items = len(ctx.dataset.eval_set(eval_set, E.get("limit")))
-        per_resp = e["eval_per_1000_responses"][eval_set] / 1000 * f
-        common = dict(study=st["name"], student=student, task=tn, condition=cond, seed=seed, gen_seed=gs,
-                      optional=bool(st.get("optional")), models=[student])
-        jprob = len(judge_ids(ctx, eval_set))
-        jpairs = e["judge_pairs_per_problem"][tn]
-        out.append(task(sid, "sft", "sft", deps=[f"data/{tn}"] + sel,
-                        hours=e["student_sft_per_million_target_tokens"] * tokens / 1e6 * f
-                        * (e["gem_factor"] if cond == "E" else 1), **common))
-        out.append(task(f"{sid}/eval", "sft-eval", "eval", deps=[sid], hours=per_resp * items * E["samples_sft"],
-                        adapter=sid, phase="sft", **{**common, "models": [student, E["embedding_model"]]}))
-        out.append(task(f"{sid}/eval/judge", "judge", "judge", deps=[f"{sid}/eval"], hours=judge_hours(cfg, jprob * jpairs),
-                        on="eval", of=f"{sid}/eval", phase="sft", **{**common, "models": [J["model"]]}))
-        out.append(task(rid, "grpo", "grpo", deps=[sid], hours=e["grpo_per_update"][tn] * cfg["grpo"]["updates"] * f,
-                        start=sid, **common))
-        out.append(task(f"{rid}/eval", "grpo-eval", "eval", deps=[rid], hours=per_resp * items * E["samples_grpo"],
-                        adapter=rid, phase="grpo", **{**common, "models": [student, E["embedding_model"]]}))
-        if st["name"] in J["after_rl_studies"]:
-            out.append(task(f"{rid}/eval/judge", "judge", "judge", deps=[f"{rid}/eval"],
-                            hours=judge_hours(cfg, jprob * jpairs), on="eval", of=f"{rid}/eval", phase="grpo",
-                            **{**common, "models": [J["model"]]}))
-        if tracked(cfg, st["name"]):
-            snaps = len(track_steps(cfg))
-            tprob = len(track_ids(ctx, eval_set))
-            # the final snapshot reuses the rows of {rid}/eval (same adapter, seeds, sampler): one snapshot fewer
-            out.append(task(f"{rid}/track", "track", "track", deps=[rid, f"{rid}/eval"],
-                            hours=per_resp * tprob * T["samples"] * (snaps - 1),
-                            phase="track", **{**common, "models": [student, E["embedding_model"]]}))
-            if track_judged(cfg, st["name"]):
-                reuse = [f"{rid}/eval/judge"] if st["name"] in J["after_rl_studies"] else []
-                out.append(task(f"{rid}/track/judge", "track", "judge", deps=[f"{rid}/track"] + reuse,
-                                hours=judge_hours(cfg, snaps * tprob * jpairs), on="track", of=f"{rid}/track",
-                                phase="track", **{**common, "models": [J["model"]]}))
+        out += student_tasks(ctx, st, cond, seed, gs)
+    # ---- Planned Diffusion follow-up (docs/PLAN-planned-diffusion.md): listed only once a trigger fired. An error
+    # while listing it never stops the main queue: it becomes one task that fails with the message (status shows it)
+    try:
+        if planned_trigger(ctx)["fired"]:
+            out += planned_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("planned/queue-error", "pd-prep", "pd_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    return out
+
+
+def student_tasks(ctx, st, cond, seed, gs, *, prefix="", select=None, block=None, judge_after_rl=None, track=None,
+                  extra=None):
+    """The tasks of one student run (SFT, its evaluation and judge, GRPO, its evaluation, judge and tracking). The
+    main study uses the defaults; the Planned Diffusion follow-up passes its id prefix, selection task, block and
+    parameters (extra: e.g. the condition the update count is matched to)."""
+    cfg = ctx.cfg
+    e = cfg["estimates_hours"]
+    k = cfg["selection"]["k"]
+    J, E, T = cfg["judge"], cfg["eval"], cfg["track"]
+    out = []
+    tn, student = st["task"], st["student"]
+    pool_n = len(ctx.pool(tn)[0])
+    examples = pool_n * (1 if cond == "A" else 1 + 0.8 * k)
+    tokens = examples * cfg["student_sft"]["epochs"] * e["target_tokens_per_example"][tn]
+    sel = [] if cond == "A" else [select or f"select/{tn}/g{gs}"]
+    sid, rid = prefix + sft_id(st, cond, seed), prefix + grpo_id(st, cond, seed)
+    f = size_factor(cfg, student)
+    eval_set = cfg["tasks"][tn]["eval_set"]
+    items = len(ctx.dataset.eval_set(eval_set, E.get("limit")))
+    per_resp = e["eval_per_1000_responses"][eval_set] / 1000 * f
+    common = dict(study=st["name"], student=student, task=tn, condition=cond, seed=seed, gen_seed=gs,
+                  optional=bool(st.get("optional")), models=[student], **(extra or {}))
+    jprob = len(judge_ids(ctx, eval_set))
+    jpairs = e["judge_pairs_per_problem"][tn]
+    b = (lambda name: block) if block else (lambda name: name)
+    out.append(task(sid, b("sft"), "sft", deps=[f"data/{tn}"] + sel,
+                    hours=e["student_sft_per_million_target_tokens"] * tokens / 1e6 * f
+                    * (e["gem_factor"] if cond == "E" else 1), **common))
+    out.append(task(f"{sid}/eval", b("sft-eval"), "eval", deps=[sid], hours=per_resp * items * E["samples_sft"],
+                    adapter=sid, phase="sft", **{**common, "models": [student, E["embedding_model"]]}))
+    out.append(task(f"{sid}/eval/judge", b("judge"), "judge", deps=[f"{sid}/eval"], hours=judge_hours(cfg, jprob * jpairs),
+                    on="eval", of=f"{sid}/eval", phase="sft", **{**common, "models": [J["model"]]}))
+    out.append(task(rid, b("grpo"), "grpo", deps=[sid], hours=e["grpo_per_update"][tn] * cfg["grpo"]["updates"] * f,
+                    start=sid, **common))
+    out.append(task(f"{rid}/eval", b("grpo-eval"), "eval", deps=[rid], hours=per_resp * items * E["samples_grpo"],
+                    adapter=rid, phase="grpo", **{**common, "models": [student, E["embedding_model"]]}))
+    after_rl = st["name"] in J["after_rl_studies"] if judge_after_rl is None else judge_after_rl
+    if after_rl:
+        out.append(task(f"{rid}/eval/judge", b("judge"), "judge", deps=[f"{rid}/eval"],
+                        hours=judge_hours(cfg, jprob * jpairs), on="eval", of=f"{rid}/eval", phase="grpo",
+                        **{**common, "models": [J["model"]]}))
+    if (tracked(cfg, st["name"]) if track is None else track):
+        snaps = len(track_steps(cfg))
+        tprob = len(track_ids(ctx, eval_set))
+        # the final snapshot reuses the rows of {rid}/eval (same adapter, seeds, sampler): one snapshot fewer
+        out.append(task(f"{rid}/track", b("track"), "track", deps=[rid, f"{rid}/eval"],
+                        hours=per_resp * tprob * T["samples"] * (snaps - 1),
+                        phase="track", **{**common, "models": [student, E["embedding_model"]]}))
+        if track_judged(cfg, st["name"]):
+            reuse = [f"{rid}/eval/judge"] if after_rl else []
+            out.append(task(f"{rid}/track/judge", b("track"), "judge", deps=[f"{rid}/track"] + reuse,
+                            hours=judge_hours(cfg, snaps * tprob * jpairs), on="track", of=f"{rid}/track",
+                            phase="track", **{**common, "models": [J["model"]]}))
     return out
 
 
@@ -846,7 +869,10 @@ def execute(ctx, t):
     ctx.report(stage="loading")
     run = {"data": run_data, "gen_sft": run_gen_sft, "pilot_gen": run_pilot_gen, "judge": run_judge,
            "pilot_decide": run_pilot_decide, "pilot_final": run_pilot_final, "generate": run_generate,
-           "select": run_select, "sft": run_sft, "grpo": run_grpo, "eval": run_eval, "track": run_track}[t["kind"]]
+           "select": run_select, "sft": run_sft, "grpo": run_grpo, "eval": run_eval, "track": run_track,
+           "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
+           "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
+           "pd_error": run_pd_error}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -1070,10 +1096,11 @@ def run_judge(ctx, t, out):
     model = getattr(judge, "name", J["model"])
     if p["on"] == "calibration":
         return run_calibration(ctx, judge, cache, model, out)
-    if p["on"] == "pilot":
+    if p["on"] in ("pilot", "pd-pilot"):   # pd-pilot: the Planned Diffusion pilot (planned/pilot/gen/...)
+        prefix = "planned/pilot" if p["on"] == "pd-pilot" else "pilot"
         rows = []
         for kk in range(len(pilot_shards(ctx))):
-            rows += read_rows(ctx.runs / PAIR / f"pilot/gen/{p['key']}/shard{kk:02d}" / "samples.jsonl.gz")
+            rows += read_rows(ctx.runs / PAIR / f"{prefix}/gen/{p['key']}/shard{kk:02d}" / "samples.jsonl.gz")
         sets = {"pilot": (rows, pilot_ids(ctx), lambda i: ctx.dataset.problem(i)["question"], "pid", "verified")}
     else:
         set_name = cfg["tasks"][p["task"]]["eval_set"]
@@ -1135,8 +1162,9 @@ def run_calibration(ctx, judge, cache, model, out):
 
 
 # ---------------------------------------------------------------- pilot decision
-def pilot_stats(ctx, keys):
-    """{key: accuracy, approaches, problems, equation_sets, unfinished, samples} from the pilot shards and judges."""
+def pilot_stats(ctx, keys, prefix="pilot"):
+    """{key: accuracy, approaches, problems, equation_sets, unfinished, samples} from the pilot shards and judges
+    (prefix "planned/pilot": the Planned Diffusion pilot)."""
     from .diversity import distinct_equation_sets
     from .measure import read_rows
     from .util import mean
@@ -1145,8 +1173,8 @@ def pilot_stats(ctx, keys):
     for key in keys:
         rows = []
         for kk in range(len(pilot_shards(ctx))):
-            rows += read_rows(ctx.runs / PAIR / f"pilot/gen/{key}/shard{kk:02d}" / "samples.jsonl.gz")
-        judged = ctx.complete(f"pilot/judge/{key}")
+            rows += read_rows(ctx.runs / PAIR / f"{prefix}/gen/{key}/shard{kk:02d}" / "samples.jsonl.gz")
+        judged = ctx.complete(f"{prefix}/judge/{key}")
         by = {}
         for r in rows:
             if r["verified"] and r["j"] < J["samples"]:   # the solutions the judge counted (judge_inputs, verified)
@@ -1159,12 +1187,12 @@ def pilot_stats(ctx, keys):
     return stats
 
 
-def pilot_counts(ctx, keys):
+def pilot_counts(ctx, keys, prefix="pilot"):
     """{key: {problem id: approach count}} of the pilot judges (problems with >= judge.min_correct verified)."""
     from .judge import problem_counts
     out = {}
     for key in keys:
-        path = ctx.runs / PAIR / f"pilot/judge/{key}" / "clusters.json"
+        path = ctx.runs / PAIR / f"{prefix}/judge/{key}" / "clusters.json"
         if path.exists():
             out[key] = problem_counts(read_json(path).get("pilot", {}), ctx.cfg["judge"]["min_correct"])
     return out
@@ -1224,17 +1252,28 @@ def difficulty(ctx, ids, ar_rows):
             "ar_accuracy": {k: bins[k] for k in ("0-25%", "25-50%", "50-75%", "75-100%")}}
 
 
+def source_shards(ctx, task_name, gen_seed):
+    """{source: [generation shard task ids]} of the main study's three sources."""
+    return {src: [f"gen/{src}/{task_name}/g{gen_seed}/shard{kk:03d}" for kk in range(len(shards(ctx, task_name, src)))]
+            for src in SOURCES}
+
+
 def run_select(ctx, t, out):
+    p = t["params"]
+    return select_from(ctx, p, out, source_shards(ctx, p["task"], p["gen_seed"]))
+
+
+def select_from(ctx, p, out, paths):
+    """Verification, intersection over the sources of `paths` ({source: [shard task ids]}) and greedy selection."""
     from .diversity import mean_cosine_distance
     from .measure import read_rows, select
     from .util import mean
-    p, cfg = t["params"], ctx.cfg
+    cfg = ctx.cfg
     ids, _ = ctx.pool(p["task"])
     problems = [ctx.dataset.problem(i) for i in ids]
-    rows, hours, settings = {s: [] for s in SOURCES}, {}, {}
-    for src in SOURCES:
-        for kk in range(len(shards(ctx, p["task"], src))):
-            sid = f"gen/{src}/{p['task']}/g{p['gen_seed']}/shard{kk:03d}"
+    rows, hours, settings = {s: [] for s in paths}, {}, {}
+    for src, shard_ids in paths.items():
+        for sid in shard_ids:
             rows[src] += read_rows(ctx.runs / PAIR / sid / "samples.jsonl.gz")
             c = ctx.complete(sid) or {}
             hours[src] = hours.get(src, 0.) + c.get("generation_seconds", 0.) / 3600
@@ -1319,28 +1358,31 @@ def build_sft_plan(ctx, t, out, rt):
     problems = [ctx.dataset.problem(i) for i in ids]
     cond = p["condition"]
 
+    select_id = p.get("select") or f"select/{p['task']}/g{p['gen_seed']}"
+    match = p.get("match", "B")   # the condition whose update count C, Cp, D, E use (Planned Diffusion: B_PD)
+
     def selection():
-        return read_json(ctx.runs / PAIR / f"select/{p['task']}/g{p['gen_seed']}" / "selected.json")
+        return read_json(ctx.runs / PAIR / select_id / "selected.json")
 
     def tokenized(examples):
         return [{"pid": pid, "source": src, "prompt_ids": rt.prompt_ids(ctx.dataset.problem(pid)),
                  "target_ids": rt.target_ids(text)} for pid, src, text in examples]
 
     order_tag = f"{p['study']}"
-    if cond in ("A", "B"):     # their own number of epochs
+    if cond in ("A", "B", match):     # their own number of epochs
         rows = tokenized(condition_examples(cond, problems, None if cond == "A" else selection(), k))
         steps = pack([len(r["target_ids"]) for r in rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
                      epochs=S["epochs"], tag_=order_tag + cond)
         matched = None
     else:   # C, Cp, D, E: the update count of B (same student, task, seed); tokens then match up to one example per update
         sel = selection()
-        b_rows = tokenized(condition_examples("B", problems, sel, k))
+        b_rows = tokenized(condition_examples(match, problems, sel, k))
         b_steps = pack([len(r["target_ids"]) for r in b_rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
-                       epochs=S["epochs"], tag_=order_tag + "B")
+                       epochs=S["epochs"], tag_=order_tag + match)
         rows = tokenized(condition_examples(cond, problems, sel, k))
         steps = pack([len(r["target_ids"]) for r in rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
                      updates=len(b_steps), tag_=order_tag + cond)
-        matched = {"to": "B", "updates": len(b_steps),
+        matched = {"to": match, "updates": len(b_steps),
                    "tokens": sum(len(b_rows[i]["target_ids"]) for s in b_steps for i in s)}
     write_jsonl(out / "sft-data.jsonl", rows)
     plan = {"kind": "sft", "objective": "gem" if cond == "E" else "ce", "model": p["student"], "condition": cond,
@@ -1479,3 +1521,387 @@ def run_track(ctx, t, out):
                       "source": "eval" if s.get("source") else "sampled"})
     return {"study": p["study"], "condition": p["condition"], "seed": p["seed"], "phase": "track",
             "problems": len(problems), "samples": T["samples"], "set": set_name, "snapshots": snaps}
+
+
+# ================================================================ Planned Diffusion follow-up
+# docs/PLAN-planned-diffusion.md, configs/prereg.json "planned_diffusion", src/sdrl/planned.py. Nothing below is in
+# the queue until a trigger fires, so the main study's task ids, dependencies and outputs do not change.
+#   planned/trigger                        records which trigger fired (T1, T2) and the values it was decided on
+#   planned/annotate/math/shard<k>         Qwen3-14B marks up the MATH references (the Dream generator's SFT data)
+#   planned/gen-sft/math                   validation, kept share (< planned.min_kept stops), Dream + LoRA, Eq. 10 loss
+#   planned/pilot/gen/<key>/shard<k>       PD stage 0: the pilot's 200 problems x 16 samples per setting
+#   planned/pilot/judge/<key>              approach groups (judge on="pd-pilot")
+#   planned/pilot/decide                   the pilot rule and the gate against C' (runs/sdrl/planned/decision.json)
+#   planned/gen/math/g<gs>/shard<k>        PD samples of the MATH pool at the chosen setting
+#   planned/select/math/g<gs>              intersection over Dream, AR, AR' and PD, the same selection
+#   planned/{sft,grpo}/.../primary-pd ...  study "primary-pd": B, C', D, B_PD on the new intersection, 8 seeds
+def planned_cfg(cfg):
+    return cfg.get("planned") or {}
+
+
+def planned_trigger_t1(ctx):
+    """T1: the stage-0 gate failed for Dream and for answer-conditioned infilling (pilot/final: final.negative)."""
+    final = ctx.complete("pilot/final")
+    f = (final or {}).get("final") or {}
+    if final is None or "negative" not in f:
+        return {"fired": False, "state": "pilot/final not written yet"}
+    return {"fired": bool(f["negative"]), "state": "decided", "outcome": f.get("outcome"),
+            "diffusion": f.get("diffusion"), "diffusion_mode": f.get("diffusion_mode")}
+
+
+def planned_trigger_t2(ctx):
+    """T2: every registered seed of the primary study has its GRPO evaluation for B, D and C', and H1 or H2 is not
+    supported after Holm (analysis.primary_family on the same evaluation files the report reads)."""
+    P = planned_cfg(ctx.cfg)
+    st = next((x for x in studies(ctx.cfg, ctx) if x["name"] == P.get("main_study", "primary")), None)
+    if st is None:
+        return {"fired": False, "state": "no primary study"}
+    values, missing = {}, 0
+    for cond in ("B", "D", "Cp"):
+        for seed in st["seeds"]:
+            c = ctx.complete(grpo_id(st, cond, seed) + "/eval")
+            if c is None:
+                missing += 1
+            else:
+                values[(st["name"], "grpo", cond, seed)] = c
+    if missing:
+        return {"fired": False, "state": f"{missing} of {3 * len(st['seeds'])} GRPO evaluations (B, D, C') not finished"}
+    from .analysis import primary_family
+    fam = primary_family(values, st["name"], st["seeds"])
+    keep = ("mean", "t", "p", "p_holm", "supported", "status")
+    out = {h: {k: fam[h].get(k) for k in keep} for h in ("H1", "H2")}
+    fired = not (fam["H1"].get("supported") is True and fam["H2"].get("supported") is True)
+    return {"fired": fired, "state": "decided", **out}
+
+
+def planned_trigger(ctx):
+    """{"fired", "triggers", "T1", "T2"}: fired once planned/trigger is recorded, or when T1 or T2 holds now."""
+    P = planned_cfg(ctx.cfg)
+    if not P.get("enabled"):
+        return {"fired": False, "enabled": False}
+    rec = ctx.complete("planned/trigger")
+    if rec is not None:
+        return {**rec, "fired": True, "recorded": True}
+    t1 = planned_trigger_t1(ctx)
+    t2 = planned_trigger_t2(ctx) if not t1["fired"] else {"fired": None, "state": "not checked (T1 fired first)"}
+    fired = [name for name, v in (("T1", t1), ("T2", t2)) if v["fired"]]
+    return {"fired": bool(fired), "triggers": fired, "T1": t1, "T2": t2}
+
+
+def planned_length(cfg, task_name):
+    """Response length of the PD generator (tags and fill slots included): planned.max_new, default the task's
+    generation length (512 for MATH), as for Dream."""
+    return int(planned_cfg(cfg).get("max_new") or gen_length(cfg, task_name))
+
+
+def planned_study(cfg):
+    P = planned_cfg(cfg)
+    main = next(x for x in cfg["studies"] if x["name"] == P.get("main_study", "primary"))
+    return {**main, "name": P.get("study", "primary-pd"), "optional": False}
+
+
+def planned_settings(cfg):
+    """PD pilot settings: plan temperature x content temperature."""
+    from .pilot import fmt_num
+    G = planned_cfg(cfg)["pilot"]
+    return [{"key": f"pd-pt{fmt_num(a)}-ct{fmt_num(b)}", "plan_temperature": float(a), "content_temperature": float(b),
+             "top_p": G["top_p"]} for a in G["plan_temperature"] for b in G["content_temperature"]]
+
+
+def planned_setting(cfg, key):
+    for s in planned_settings(cfg):
+        if s["key"] == key:
+            return s
+    raise KeyError(key)
+
+
+def annotate_shards(ctx, task_name):
+    ids, _ = ctx.pool(task_name)
+    size = int(planned_cfg(ctx.cfg)["annotate"]["shard_problems"])
+    return [ids[k:k + size] for k in range(0, len(ids), size)]
+
+
+def planned_tasks(ctx):
+    cfg = ctx.cfg
+    P = planned_cfg(cfg)
+    e, pe = cfg["estimates_hours"], P["estimates_hours"]
+    G, J, Pi = cfg["generators"], cfg["judge"], cfg["pilot"]
+    tn = P["task"]
+    gs = cfg["generation"]["generation_seed"]
+    N = cfg["generation"]["samples_per_problem"]
+    dream, judge_model = G["diffusion"]["model"], J["model"]
+    out = [task("planned/trigger", "pd-prep", "pd_trigger", hours=e["data_hours"], task=tn, models=[])]
+    ann = []
+    for kk, ids in enumerate(annotate_shards(ctx, tn)):
+        tid = f"planned/annotate/{tn}/shard{kk:02d}"
+        out.append(task(tid, "pd-prep", "pd_annotate", deps=["planned/trigger", f"gen-sft/diffusion/{tn}"],
+                        hours=e["judge_load_hours"] + pe["annotate_per_1000_solutions"] * len(ids) / 1000,
+                        task=tn, shard=kk, problems=len(ids), models=[judge_model, dream]))
+        ann.append(tid)
+    pool_n = len(ctx.pool(tn)[0])
+    updates = generator_sft_updates(cfg, pool_n)
+    out.append(task(f"planned/gen-sft/{tn}", "pd-prep", "pd_gen_sft", deps=ann + [f"gen-sft/diffusion/{tn}"],
+                    hours=e["generator_sft_per_1000_sequences"]["diffusion"][tn] * pe["gen_sft_factor"] * updates
+                    * cfg["generator_sft"]["sequences_per_update"] / 1000,
+                    gpus=int(cfg["generator_sft"].get("gpus", 1)), generator="diffusion", task=tn, models=[dream]))
+    # stage 0 (the pilot's problems and samples; gate against C' of the first pilot decision)
+    pt = Pi["task"]
+    per = pe["sampling_per_1000_samples"][pt]
+    judges = []
+    for s in planned_settings(cfg):
+        parts = pilot_shards(ctx)
+        for kk, ids in enumerate(parts):
+            out.append(task(f"planned/pilot/gen/{s['key']}/shard{kk:02d}", "pd-pilot", "pd_gen",
+                            deps=[f"planned/gen-sft/{tn}", "pilot/decide"], hours=per * len(ids) * Pi["samples"] / 1000,
+                            generator="diffusion", on="pilot", task=pt, key=s["key"], shard=kk, problems=len(ids),
+                            models=[dream]))
+        jid = f"planned/pilot/judge/{s['key']}"
+        out.append(task(jid, "pd-pilot", "judge", deps=[f"planned/pilot/gen/{s['key']}/shard{kk:02d}"
+                                                        for kk in range(len(parts))],
+                        hours=judge_hours(cfg, len(pilot_ids(ctx)) * e["judge_pairs_per_problem"]["pilot"]),
+                        on="pd-pilot", key=s["key"], task=pt, models=[judge_model]))
+        judges.append(jid)
+    out.append(task("planned/pilot/decide", "pd-pilot", "pd_decide", deps=judges + ["pilot/decide"],
+                    hours=e["select_hours"], task=pt, models=[]))
+    # generation over the pool at the chosen setting, then the four-source intersection
+    gen_ids = []
+    for kk, ids in enumerate(shards(ctx, tn)):
+        tid = f"planned/gen/{tn}/g{gs}/shard{kk:03d}"
+        out.append(task(tid, "pd-generate", "pd_gen", deps=[f"planned/gen-sft/{tn}", "planned/pilot/decide"],
+                        hours=pe["sampling_per_1000_samples"][tn] * len(ids) * N / 1000, generator="diffusion",
+                        on="main", source="planned", task=tn, gen_seed=gs, shard=kk, problems=len(ids), models=[dream]))
+        gen_ids.append(tid)
+    main_shards = [sid for ids in source_shards(ctx, tn, gs).values() for sid in ids]
+    sel = f"planned/select/{tn}/g{gs}"
+    out.append(task(sel, "pd-generate", "pd_select", deps=gen_ids + main_shards, hours=e["select_hours"], task=tn,
+                    gen_seed=gs, models=[cfg["eval"]["embedding_model"]]))
+    # students on the new intersection (A is the main study's A: its data and updates do not use the intersection)
+    st = planned_study(cfg)
+    for seed in st["seeds"]:
+        for cond in P["conditions"]:
+            out += student_tasks(ctx, st, cond, seed, gs, prefix="planned/", select=sel, block="pd-students",
+                                 judge_after_rl=True, track=False, extra={"select": sel, "match": P["match"]})
+    return out
+
+
+class PlannedStop(RuntimeError):
+    """The Planned Diffusion data cannot be built as registered (e.g. too few annotations kept); retrying does not
+    help, the message says what to look at."""
+
+
+def run_pd_error(ctx, t, out):
+    raise PlannedStop(f"the Planned Diffusion tasks could not be listed: {t['params']['error']} (fix the code or "
+                      "configs/main.json planned; the main study is not affected)")
+
+
+def run_pd_trigger(ctx, t, out):
+    rec = planned_trigger(ctx)
+    if not rec["fired"]:
+        raise NotReady("no Planned Diffusion trigger holds (listed by an older state of the queue)")
+    rec = {k: v for k, v in rec.items() if k not in ("fired", "recorded")}
+    write_json(ctx.runs / PAIR / "planned" / "trigger.json", rec)
+    return rec
+
+
+def make_annotator(ctx):
+    """annotate([(problem text, solution)]) -> [marked-up text]; ctx.annotator_factory replaces it in tests."""
+    factory = getattr(ctx, "annotator_factory", None)
+    if factory is not None:
+        return factory()
+    from .planned import annotate_messages
+    A = planned_cfg(ctx.cfg)["annotate"]
+    rt = judge_runtime(ctx)
+
+    def annotate(items, seeds):
+        prompts = [rt.chat_ids(annotate_messages(q, sol)) for q, sol in items]
+        outs = rt.sample(prompts, seeds, max_new=int(A["max_new"]), temperature=float(A["temperature"]),
+                         top_p=1.0, batch_seqs=int(A["batch"]))
+        return [rt.tokenizer.decode(o["response_ids"], skip_special_tokens=True) if o["finished"] else None
+                for o in outs]
+    return annotate
+
+
+def dream_tokenizer(ctx):
+    from transformers import AutoTokenizer
+    G = ctx.cfg["generators"]["diffusion"]
+    return AutoTokenizer.from_pretrained(models.where(G["model"]), revision=ctx.revision(G["model"]),
+                                         local_files_only=ctx.cfg["runtime"].get("local_files_only", True),
+                                         trust_remote_code=True)
+
+
+def run_pd_annotate(ctx, t, out):
+    """Annotate the references of one pool shard that are in the Dream generator's SFT data (gen-sft/diffusion)."""
+    from .planned import PROMPT_VERSION, validate
+    from .util import read_jsonl
+    p, cfg = t["params"], ctx.cfg
+    fit = {r["pid"] for r in read_jsonl(ctx.runs / PAIR / f"gen-sft/diffusion/{p['task']}" / "sft-data.jsonl")}
+    ids = [i for i in annotate_shards(ctx, p["task"])[p["shard"]] if i in fit]
+    tok = dream_tokenizer(ctx)
+    count = lambda text: len(tok.encode(text, add_special_tokens=False))   # noqa: E731
+    partial = out / "partial.jsonl"
+    done = {}
+    if partial.exists():
+        for line in partial.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            done[row["pid"]] = row
+    annotate = None
+    todo = [i for i in ids if i not in done]
+    block = max(1, int(planned_cfg(cfg)["annotate"]["batch"]))
+    for s in range(0, len(todo), block):
+        part = todo[s:s + block]
+        annotate = annotate or make_annotator(ctx)
+        probs = [ctx.dataset.problem(i) for i in part]
+        texts = annotate([(x["question"], x["solution"]) for x in probs],
+                         [stable_seed("pd-annotate", i) for i in part])
+        rows = []
+        for i, x, text in zip(part, probs, texts):
+            iterations, reason = (None, "unfinished (annotation longer than annotate.max_new)") if text is None else \
+                validate(x["solution"], text, count)
+            rows.append({"pid": i, "ok": iterations is not None, "reason": reason, "raw": text,
+                         "iterations": iterations})
+        ctx.check_lease()
+        with open(partial, "a") as handle:
+            for r in rows:
+                handle.write(json.dumps(r, ensure_ascii=False) + "\n")
+        for r in rows:
+            done[r["pid"]] = r
+        ctx.report(stage="annotating", done=len(done), total=len(ids))
+    rows = [done[i] for i in ids]
+    write_jsonl(out / "annotations.jsonl", rows)
+    reasons = {}
+    for r in rows:
+        if not r["ok"]:
+            key = r["reason"].split(":")[0].split(" (")[0]
+            reasons[key] = reasons.get(key, 0) + 1
+    return {"task": p["task"], "shard": p["shard"], "problems": len(ids), "kept": sum(r["ok"] for r in rows),
+            "discarded": reasons, "prompt_version": PROMPT_VERSION, "annotator": cfg["judge"]["model"],
+            "annotations_sha256": sha256_file(out / "annotations.jsonl")}
+
+
+def run_pd_gen_sft(ctx, t, out):
+    """The PD generator: Dream + a fresh LoRA adapter with the Dream generator's settings and number of updates, on the
+    kept annotated references (Eq. 10 loss, attention of planned.py)."""
+    from .planned import Codec, build_example
+    from .train import SFTRun
+    from .util import read_jsonl
+    p, cfg = t["params"], ctx.cfg
+    P, S = planned_cfg(cfg), cfg["generator_sft"]
+    tn = p["task"]
+    ann = []
+    for kk in range(len(annotate_shards(ctx, tn))):
+        ann += read_jsonl(ctx.runs / PAIR / f"planned/annotate/{tn}/shard{kk:02d}" / "annotations.jsonl")
+    kept = [a for a in ann if a["ok"]]
+    share = len(kept) / len(ann) if ann else 0.
+    if share < float(P["min_kept"]):
+        raise PlannedStop(f"Planned Diffusion stopped: only {len(kept)} of {len(ann)} annotations ({100 * share:.1f}%) "
+                          f"passed validation (registered minimum {100 * float(P['min_kept']):.0f}%); see the "
+                          f"'discarded' counts in runs/sdrl/planned/annotate/{tn}/shard*/COMPLETE.json")
+    rt = generator_runtime(ctx, "diffusion", tn)
+    codec = Codec(rt.encode, rt.fill_id, rt.mask_id)
+    length = planned_length(cfg, tn)
+    seed = stable_seed("planned-pad", tn)
+    rows, long = [], 0
+    for a in kept:
+        ex = build_example(a["iterations"], codec, seed=seed, pid=a["pid"])
+        if len(ex["ids"]) > length:
+            long += 1
+            continue
+        rows.append({"pid": a["pid"], "source": "reference-planned", "prompt_ids": rt.prompt_ids(ctx.dataset.problem(a["pid"])),
+                     "target_ids": ex["ids"], "types": ex["types"], "iters": ex["iters"], "chunks": ex["chunks"]})
+    if not rows:
+        raise PlannedStop("Planned Diffusion stopped: no annotated reference fits the generation length")
+    write_jsonl(out / "sft-data.jsonl", rows)
+    base = ctx.complete(f"gen-sft/diffusion/{tn}")
+    updates = int(base["updates"])
+    per = S["sequences_per_update"]
+    stream, epoch = [], 0
+    while len(stream) < updates * per:
+        stream += shuffled(range(len(rows)), 0, "planned-sft", tn, epoch)
+        epoch += 1
+    plan = {"kind": "sft", "objective": "planned", "model": cfg["generators"]["diffusion"]["model"],
+            "seed": stable_seed("planned-sft", tn), "adapter_seed": stable_seed("generator", "diffusion", tn, "adapter"),
+            "lr": S["lr"], "clip": S["clip"], "micro_batch": S["micro_batch"], "gen_length": length, "lora": S["lora"],
+            "dense": P.get("attention", "dense") == "dense",
+            "checkpoint_every": cfg["runtime"].get("checkpoint_every", 25),
+            "data": {"file": str(out / "sft-data.jsonl"), "sha256": sha256_file(out / "sft-data.jsonl")},
+            "steps": [stream[k * per:(k + 1) * per] for k in range(updates)]}
+    result = SFTRun(rt, plan, out / "run", report=ctx.report, guard=ctx.check_lease).run()
+    return {**result, "examples": len(rows), "annotated": len(ann), "kept": len(kept), "kept_share": share,
+            "dropped_longer_than_generation_length": long, "updates_matched_to": f"gen-sft/diffusion/{tn}",
+            "attention": P.get("attention", "dense"), "model": plan["model"], "lr": S["lr"]}
+
+
+def run_pd_gen(ctx, t, out):
+    from .measure import generate_shard
+    from .planned import PlannedSampler
+    from .train import load_adapter
+    p, cfg = t["params"], ctx.cfg
+    P = planned_cfg(cfg)
+    tn = p["task"]
+    if p["on"] == "pilot":
+        key = p["key"]
+        problems = [ctx.dataset.problem(i) for i in pilot_shards(ctx)[p["shard"]]]
+        seed_name, n, gen_seed = f"pd-pilot:{key}", cfg["pilot"]["samples"], cfg["pilot"]["seed"]
+    else:
+        dec = ctx.complete("planned/pilot/decide")
+        if dec is None:
+            raise NotReady(f"{t['id']}: the Planned Diffusion pilot decision is not written yet")
+        key = dec["chosen"]
+        problems = [ctx.dataset.problem(i) for i in shards(ctx, tn)[p["shard"]]]
+        seed_name, n, gen_seed = "planned", cfg["generation"]["samples_per_problem"], p["gen_seed"]
+    s = planned_setting(cfg, key)
+    rt = generator_runtime(ctx, "diffusion", tn)
+    done = ctx.complete(f"planned/gen-sft/{P['task']}")
+    load_adapter(done["adapter"], rt, sha256=done["adapter_sha256"])
+    length = planned_length(cfg, tn)
+    sampler = PlannedSampler(rt)
+    sampler.on_batch = lambda d, total: ctx.report(stage="sampling", done=d, total=total)
+    batch = int(P.get("batch", cfg["generators"]["diffusion"]["batch"]))
+    dense = P.get("attention", "dense") == "dense"
+
+    def engine(prompts, seeds):
+        outs = sampler.sample(prompts, seeds, max_new=length, plan_temperature=s["plan_temperature"],
+                              content_temperature=s["content_temperature"], top_p=s["top_p"], dense=dense,
+                              plan_tokens=int(P["plan_tokens"]), batch_seqs=batch)
+        with open(out / "plans.jsonl", "a") as handle:   # the plans (records; resumed blocks are not rewritten)
+            for seed, o in zip(seeds, outs):
+                handle.write(json.dumps({"seed": seed, "plan": o["plan"], "reason": o["reason"], "chunks": o["chunks"],
+                                         "iterations": o["iterations"]}, ensure_ascii=False) + "\n")
+        return outs
+    settings = {"kind": "planned", "batch": batch, **{k: v for k, v in s.items() if k != "key"},
+                "dense": dense, "plan_tokens": int(P["plan_tokens"])}
+    rows, seconds = generate_shard(rt, problems, generator=seed_name, task=tn, gen_seed=gen_seed, n=n, max_new=length,
+                                   settings=settings, out_dir=out, report=ctx.report, engine=engine)
+    return shard_result(rows, "planned", seconds, settings, length, out, key=key, generator="diffusion",
+                        source="planned", setting=key, problems=len(problems))
+
+
+def run_pd_decide(ctx, t, out):
+    """The pilot rule over the PD settings (floor of the first pilot decision) and the gate against its C'."""
+    from . import pilot
+    first = ctx.complete("pilot/decide")
+    keys = [s["key"] for s in planned_settings(ctx.cfg)]
+    stats = pilot_stats(ctx, keys, prefix="planned/pilot")
+    ar = first["decision"]["ar_prime"]["chosen"]
+    both = {**first["stats"], **stats}
+    chosen, rec = pilot.choose(both, keys, first["decision"]["floor"])
+    counts = {**pilot_counts(ctx, keys, prefix="planned/pilot"), **pilot_counts(ctx, [ar])}
+    gate = pilot.gate(both, chosen, ar, counts)
+    record = {"stage": "planned", "problems": len(pilot_ids(ctx)), "samples": ctx.cfg["pilot"]["samples"],
+              "floor": first["decision"]["floor"], "ar_prime": ar, "ar_prime_stats": first["stats"].get(ar),
+              "stats": stats, "choice": rec, "chosen": chosen, "gate": gate, "negative": not gate["passed"],
+              "outcome": ("PD gate passed" if gate["passed"] else
+                          "PD gate failed: the main PD comparison still runs and is reported as a negative result")}
+    path = ctx.runs / PAIR / "planned" / "decision.json"
+    write_json(path, record)
+    return {**record, "decision_file": str(path)}
+
+
+def run_pd_select(ctx, t, out):
+    p = t["params"]
+    paths = {**source_shards(ctx, p["task"], p["gen_seed"]),
+             "planned": [d for d in t["deps"] if d.startswith("planned/gen/")]}
+    return {**select_from(ctx, p, out, paths), "sources": list(paths)}

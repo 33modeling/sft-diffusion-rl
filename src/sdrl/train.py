@@ -9,6 +9,8 @@ draws.
 SFT step: the examples of the step (target tokens = solution + end token).
   ce    loss = summed token cross-entropy of the targets / target tokens in the step.
   mdm   loss = mean over the step's sequences of the masked-diffusion loss (diffusion.py).
+  planned  Planned Diffusion generator (planned.py, Eq. 10 of arXiv 2510.18087): mean over the step's sequences of
+        (plan CE + masked body CE / t) / response length, one forward pass under the plan/chunk attention mask.
   gem   condition E (design v0.2.0): GEM of Li et al., ICLR 2025 (arXiv 2408.16673, Algorithm 1 and Appendix B;
         reference code github.com/liziniu/GEM sft_trainer_v2.gem_loss): per target token with logits z,
         target y, q = softmax(z / beta) (no gradient), w_j = h'(z_j - z_y) (no gradient),
@@ -258,6 +260,29 @@ class SFTRun(Run):
                 total += float(loss.detach())
                 masked_share.append(rec["masked_share"])
             record["masked_share"] = sum(masked_share) / len(masked_share)
+        elif self.plan["objective"] == "planned":
+            # Planned Diffusion generator (planned.py, paper Eq. 10): plan tokens by causal CE, chunk bodies by the
+            # masked-diffusion CE / t, one forward pass under the plan/chunk attention mask
+            from .diffusion import draw_masks
+            from .planned import BODY, attention, batch_examples, planned_loss, positions_of
+            gen = torch.Generator().manual_seed(stable_seed(self.plan["seed"], "planned", index))
+            plan_ce, body_ce = [], []
+            for s in range(0, len(items), micro):
+                part = items[s:s + micro]
+                ids, types, iters, chunks = batch_examples(part, runtime.pad_id, runtime.device)
+                t, masked = draw_masks(types == BODY, gen)
+                per_seq, rec = planned_loss(runtime.hidden, runtime.model.get_output_embeddings(), ids, types, t,
+                                            masked, runtime.mask_id,
+                                            attention_mask=attention(types, iters, chunks,
+                                                                     dense=self.plan.get("dense", True)),
+                                            position_ids=positions_of(types), chunk=runtime.chunk)
+                loss = per_seq.sum() / len(items)
+                loss.backward()
+                total += float(loss.detach())
+                plan_ce.append(rec["plan_ce"])
+                body_ce.append(rec["body_ce"])
+            record["plan_ce"] = sum(v for v in plan_ce if v is not None) / max(1, sum(v is not None for v in plan_ce))
+            record["body_ce"] = sum(v for v in body_ce if v is not None) / max(1, sum(v is not None for v in body_ce))
         else:
             raise ValueError(self.plan["objective"])
         norm = self._finish(optimizer)

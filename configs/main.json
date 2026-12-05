@@ -73,5 +73,26 @@
   "reference_student_size": 1.5,
   "target_tokens_per_example": {"gsm8k": 130, "math": 300},
   "select_hours": 0.1, "data_hours": 0.01
+ },
+ "planned": {
+  "note": "Planned Diffusion follow-up (registered 2026-12-05, docs/PLAN-planned-diffusion.md, configs/prereg.json planned_diffusion; arXiv 2510.18087). Listed in the queue only after trigger T1 (pilot/final negative: the gate failed for Dream and for infilling) or T2 (primary study: H1 or H2 not supported after Holm). Generator = the Dream generator's model, LoRA settings and update count; tags as plain text (no new vocabulary rows).",
+  "enabled": true,
+  "task": "math",
+  "main_study": "primary",
+  "study": "primary-pd",
+  "conditions": ["B", "Cp", "D", "B_PD"],
+  "match": "B_PD",
+  "annotate": {"shard_problems": 500, "max_new": 1024, "batch": 64, "temperature": 0.0},
+  "min_kept": 0.5,
+  "attention": "dense",
+  "plan_tokens": 256,
+  "batch": 64,
+  "pilot": {"plan_temperature": [0.6, 1.0, 1.2], "content_temperature": [0.2, 0.6], "top_p": 0.95},
+  "estimates_hours": {
+   "note": "planning estimates, not measurements: annotation = Qwen3-14B HF decoding of about 700 tokens per solution (2 x the 7B AR rate per token, 1.4 x its length); PD sampling = Dream's rate x 1.2 (about the same number of forward passes as Dream at steps = length, plus plan decoding and a per-row attention mask); PD generator SFT = the Dream generator SFT x 1.1 (longer sequences: tags and fill slots)",
+   "annotate_per_1000_solutions": 0.2,
+   "sampling_per_1000_samples": {"gsm8k": 1.3, "math": 4.7},
+   "gen_sft_factor": 1.1
+  }
  }
 }

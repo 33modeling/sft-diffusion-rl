@@ -225,3 +225,21 @@ is run once per temperature instead of as a replicate. 12 -> 21 Dream settings (
 unchanged, so a too-noisy setting is still excluded by the accuracy floor. Cost: pilot 155 -> 270 GPU-h, total
 1,277.5 -> 1,392.1 GPU-h (`python -m sdrl queue dry-run`); the dependency chain is unchanged (more shards, same shard
 length).
+
+## Part 5: Planned Diffusion follow-up (registered 2026-12-05, while the main study runs; nothing above changes)
+
+The next approach if Dream's diversity does not come out: Planned Diffusion (Israel et al., ICLR 2026, arXiv
+2510.18087). Plan, triggers, hypotheses H5a/H5b/H6 and cost: docs/PLAN-planned-diffusion.md (Korean). Registration:
+configs/prereg.json "planned_diffusion". Settings: configs/main.json "planned". Code: src/sdrl/planned.py (tags,
+annotation prompt and validator, layout, attention mask, Eq. 10 loss, sampler) and the "Planned Diffusion follow-up"
+section of src/sdrl/grid.py (triggers T1/T2, tasks under planned/, executors). Tests: tests/test_planned.py,
+tests/test_planned_e2e.py.
+
+The registered design (Parts 1-4), its conditions, hypotheses H1-H4, the pilot rule and every task of the main queue
+are unchanged: the follow-up's tasks are listed only after a trigger fires, under their own ids (planned/...), blocks
+(pd-*) and study name (primary-pd). Code shared with the main study was refactored without changing its behaviour
+(the queue of 3,150 tasks and the gate-failed queue are identical task for task, ids, dependencies, parameters and
+estimates; tests/test_planned.py): student tasks built by one helper (grid.student_tasks), selection over a given set
+of sources (grid.select_from), the SFT plan reads its selection task and matched condition from the task (defaults:
+select/<task>/g<seed>, B), the pilot statistics take a path prefix, the judge reads the PD pilot (on "pd-pilot"),
+the H1/H2 family is one function (analysis.primary_family) that the report and trigger T2 both call.
