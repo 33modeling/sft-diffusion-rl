@@ -1288,6 +1288,44 @@ def _study(block):
     return "v0.3" if block.startswith("v03") else "planned diffusion" if block.startswith("pd-") else "main study"
 
 
+def speed_lines(model, running, width):
+    """Is it slow or stuck? Measured hours / planned hours per kind of task (finished tasks), running tasks with no
+    progress record for QUIET_SECONDS (stuck?), running tasks past 3x their planned hours (slow), and a one-line
+    verdict."""
+    out = []
+    sp = {g: v for g, v in (model.get("speed") or {}).items() if v}
+    if sp:
+        out.append(clip("SPEED measured/planned (finished tasks): " + "  ".join(
+            f"{g} x{v[0]:.1f} (n {v[2]})" for g, v in sorted(sp.items(), key=lambda kv: -kv[1][0])), width))
+    else:
+        out.append("SPEED nothing finished with a time record yet")
+    stuck = [r for r in running if (r.get("quiet") or 0) > QUIET_SECONDS or r.get("silent")]
+    slow = [r for r in running if r not in stuck and r.get("elapsed") and r.get("est")
+            and r["elapsed"] > 3 * r["est"] * 3600]
+    for name, rows, why in (("STUCK", stuck, f"no progress > {QUIET_SECONDS // 60} min"),
+                            ("SLOW", slow, "running > 3x planned")):
+        if rows:
+            out.append(f"{name} {len(rows)} of {len(running)} running ({why}):")
+            for r in sorted(rows, key=lambda r: -(r.get("elapsed") or 0))[:5]:
+                ran = span(r["elapsed"]) if r.get("elapsed") is not None else "?"
+                out.append(clip(f"  {r['id']} @{r.get('host') or '?'} ran {ran}, planned {r['est']:.1f}h, "
+                                f"{int(100 * r.get('frac') or 0)}% done", width))
+            if len(rows) > 5:
+                out.append(f"  ... {len(rows) - 5} more")
+    worst = max(sp.values(), key=lambda v: v[0]) if sp else None
+    if stuck:
+        verdict = (f"PROBLEM: {len(stuck)} running tasks show no progress (stop those workers and run "
+                   "bash scripts/run.sh again; the task resumes on a free node)")
+    elif worst and worst[0] >= 2:
+        g = max(sp, key=lambda k: sp[k][0])
+        verdict = f"NO FAULT FOUND: {g} runs {worst[0]:.1f}x slower than planned; that is why it takes long"
+    else:
+        verdict = "NO FAULT FOUND: tasks progress at about the planned speed"
+    out.append(verdict)
+    return out
+
+
+
 def compact(model, *, root=None, width=None):
     """Default screen: one counts line, what the total is made of, live nodes only (what each runs), every block with
     done/total and what it is, STOPPED tasks. Dead nodes and health checks are only in status --full."""
@@ -1344,6 +1382,7 @@ def compact(model, *, root=None, width=None):
         out.append(clip(f"{BLOCK_LABEL.get(b, b)[:17]:<18}{str(c['done']) + '/' + str(c['total']):>11}"
                         f"{c['total'] - c['done']:>6}{c['running']:>5}{c['waiting'] + c['ready']:>6}"
                         f"{c['person'] + c['retrying']:>6}  {BLOCK_WHAT.get(b, '')}{mark}", width))
+    out += [""] + speed_lines(model, running, width)
     stopped = [r for r in recs if r["state"] == "person"]
     if stopped:
         out += ["", f"STOPPED {len(stopped)} (fix, then bash scripts/run.sh: it retries them)"]

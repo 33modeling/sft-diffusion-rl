@@ -30,3 +30,23 @@ def test_compact_status(tmp_path):
     gen = next(l for l in lines if l.startswith("generation"))
     assert gen.split()[1:6] == ["6/8", "2", "2", "0", "0"] and "generate the SFT data" in gen
     assert any("grpo/t0 @n02: CUDA out of memory" in l for l in lines)
+
+
+def test_compact_status_shows_speed_and_stuck(tmp_path):
+    now = time.time()
+    base = {"block": "generate", "state": "running", "why": None, "gpus": 1, "frac": 0.2, "est": 1.0}
+    recs = [dict(base, id="generate/a", host="n01", elapsed=2 * 3600., quiet=60.),
+            dict(base, id="generate/b", host="n01", elapsed=4 * 3600., quiet=60.),
+            dict(base, id="generate/c", host="n02", elapsed=2 * 3600., quiet=3 * 3600.)]
+    model = {"now": now, "runs": tmp_path, "records": recs, "measured": [], "eta": None,
+             "workers": [{"host": "n01", "state": "running", "age": 5, "gpus": 4}],
+             "speed": {"generate-diffusion": (3.4, 4.0, 120), "sft": (0.9, 1.1, 10), "grpo": None}}
+    text = st.compact(model, root=tmp_path, width=160)
+    print(text)
+    text.encode("ascii")
+    assert "SPEED measured/planned (finished tasks): generate-diffusion x3.4 (n 120)  sft x0.9 (n 10)" in text
+    assert "STUCK 1 of 3 running" in text and "generate/c @n02" in text
+    assert "SLOW 1 of 3 running" in text and "generate/b @n01 ran" in text
+    assert "PROBLEM: 1 running tasks show no progress" in text
+    model["records"] = recs[:2]
+    assert "NO FAULT FOUND: generate-diffusion runs 3.4x slower than planned" in st.compact(model, root=tmp_path)
