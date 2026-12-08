@@ -436,6 +436,14 @@ def build_queue(ctx):
     except Exception as error:  # noqa: BLE001
         out.append(task("planned/queue-error", "pd-prep", "pd_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v0.3 additions (docs/DESIGN-v0.3.md, src/sdrl/v03.py): last in the queue, so a worker takes
+    # them only when nothing of the main study or the Planned Diffusion follow-up is ready. Same error rule as above.
+    try:
+        from .v03 import v03_tasks
+        out += v03_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v03/queue-error", "v03-rl", "v03_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
     return out
 
 
@@ -852,6 +860,11 @@ def format_status(model, **kwargs):
 
 
 # ================================================================ executors
+def v03_executors():
+    from .v03 import EXECUTORS
+    return EXECUTORS
+
+
 class NotReady(ModelWait):
     """An input appeared after the queue was listed (e.g. the pilot decision); not a failure: retried later."""
 
@@ -872,7 +885,7 @@ def execute(ctx, t):
            "select": run_select, "sft": run_sft, "grpo": run_grpo, "eval": run_eval, "track": run_track,
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
-           "pd_error": run_pd_error}[t["kind"]]
+           "pd_error": run_pd_error, **v03_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -1053,19 +1066,21 @@ def run_generate(ctx, t, out):
 
 
 # ---------------------------------------------------------------- judge
-def judge_runtime(ctx):
+def judge_runtime(ctx, model=None):
     J = ctx.cfg["judge"]
-    return ctx.runtime("ar", J["model"], task_name=None, chat=True, lora_cfg=None, adapter_seed=0)
+    return ctx.runtime("ar", model or J["model"], task_name=None, chat=True, lora_cfg=None, adapter_seed=0)
 
 
-def make_judge(ctx):
-    """The LLM judge, or a test stand-in set on the context (ctx.judge_factory)."""
-    factory = getattr(ctx, "judge_factory", None)
+def make_judge(ctx, model=None):
+    """The LLM judge (model: another judge model, sft-diffusion-v0.3 second judge; default judge.model), or a test
+    stand-in set on the context (ctx.judge_factory; ctx.judge2_factory for another model when set)."""
+    factory = getattr(ctx, "judge2_factory", None) if model else None
+    factory = factory or getattr(ctx, "judge_factory", None)
     if factory is not None:
         return factory()
     from .judge import LLMJudge
     J = ctx.cfg["judge"]
-    return LLMJudge(judge_runtime(ctx), max_solution_tokens=J["max_solution_tokens"], micro_batch=J["micro_batch"])
+    return LLMJudge(judge_runtime(ctx, model), max_solution_tokens=J["max_solution_tokens"], micro_batch=J["micro_batch"])
 
 
 def judge_inputs(ctx, rows, ids, question, *, samples, key="id", text="text", field="correct"):
@@ -1082,10 +1097,9 @@ def judge_inputs(ctx, rows, ids, question, *, samples, key="id", text="text", fi
 
 def run_judge(ctx, t, out):
     from .judge import Cache, approach_count, cluster_problems
-    from .measure import read_rows
     p, cfg = t["params"], ctx.cfg
     J = cfg["judge"]
-    judge = make_judge(ctx)
+    judge = make_judge(ctx, p.get("judge_model"))   # judge_model: only the v0.3 second-judge tasks set it
     cache = Cache(out / "judgments.jsonl")
     reused = 0
     for dep in [d for d in t["deps"] if p["on"] == "track" and d.endswith("/eval/judge")]:
@@ -1093,9 +1107,30 @@ def run_judge(ctx, t, out):
         shared = Cache(ctx.runs / PAIR / dep / "judgments.jsonl")
         reused += sum(k not in cache.data for k in shared.data)
         cache.data = {**shared.data, **cache.data}
-    model = getattr(judge, "name", J["model"])
+    model = getattr(judge, "name", p.get("judge_model") or J["model"])
     if p["on"] == "calibration":
         return run_calibration(ctx, judge, cache, model, out)
+    sets = judge_sets(ctx, p)
+    result, clusters = {}, {}
+    for name, (rows, ids, question, key, field) in sets.items():
+        inputs = judge_inputs(ctx, rows, ids, question, samples=J["samples"], key=key, field=field)
+        c = cluster_problems(inputs, judge, model=model, cache=cache, report=ctx.report)
+        clusters[name] = c
+        result[name] = {**approach_count(c, J["min_correct"]),
+                        "pairs": sum(v["pairs"] for v in c.values())}
+    write_json(out / "clusters.json", clusters)
+    head = result.get("final") or result.get("pilot") or {}
+    return {"on": p["on"], "judge": model, "prompt_version": __import__("sdrl.judge", fromlist=["x"]).PROMPT_VERSION,
+            "approaches": head.get("approaches"), "problems": head.get("problems"), "sets": result,
+            "judged_pairs": len(cache.data) - reused, "reused_pairs": reused, "clusters_sha256": sha256_file(out / "clusters.json"),
+            **{k: p[k] for k in ("key", "study", "condition", "seed", "phase") if k in p}}
+
+
+def judge_sets(ctx, p):
+    """{set name: (rows, problem ids, question(id), row id key, verified/correct field)} that a judge task groups
+    (on: pilot | pd-pilot | eval | track)."""
+    from .measure import read_rows
+    cfg = ctx.cfg
     if p["on"] in ("pilot", "pd-pilot"):   # pd-pilot: the Planned Diffusion pilot (planned/pilot/gen/...)
         prefix = "planned/pilot" if p["on"] == "pd-pilot" else "pilot"
         rows = []
@@ -1114,33 +1149,18 @@ def run_judge(ctx, t, out):
             done = ctx.complete(p["of"])
             sets = {f"u{s['step']}": (read_rows(base / s["rows"]), track_ids(ctx, set_name), question, "id", "correct")
                     for s in done["snapshots"]}
-    result, clusters = {}, {}
-    for name, (rows, ids, question, key, field) in sets.items():
-        inputs = judge_inputs(ctx, rows, ids, question, samples=J["samples"], key=key, field=field)
-        c = cluster_problems(inputs, judge, model=model, cache=cache, report=ctx.report)
-        clusters[name] = c
-        result[name] = {**approach_count(c, J["min_correct"]),
-                        "pairs": sum(v["pairs"] for v in c.values())}
-    write_json(out / "clusters.json", clusters)
-    head = result.get("final") or result.get("pilot") or {}
-    return {"on": p["on"], "judge": model, "prompt_version": __import__("sdrl.judge", fromlist=["x"]).PROMPT_VERSION,
-            "approaches": head.get("approaches"), "problems": head.get("problems"), "sets": result,
-            "judged_pairs": len(cache.data) - reused, "reused_pairs": reused, "clusters_sha256": sha256_file(out / "clusters.json"),
-            **{k: p[k] for k in ("key", "study", "condition", "seed", "phase") if k in p}}
+    return sets
 
 
 def run_calibration(ctx, judge, cache, model, out):
     """Agreement of the judge with the approach counts of arXiv 2606.29985 (their GPT-5.2 judge, human-calibrated):
     the judge groups the 3-4 listed approaches (plans) of each problem with the same prompt and grouping rule, and its
     group count is compared with the recorded number of distinct approaches."""
-    from .data import approach_text
     from .judge import cluster_problems
     path = ctx.root / ctx.cfg["judge"]["calibration_file"]
     if not path.exists():
         return {"on": "calibration", "available": False, "reason": f"{path} not found (download failed when built)"}
-    data = read_json(path)
-    items = data["items"][:ctx.cfg["judge"].get("calibration_limit") or None]
-    inputs = [{"id": x["id"], "problem": x["problem"], "texts": [approach_text(a) for a in x["approaches"]]} for x in items]
+    data, items, inputs = calibration_inputs(ctx)
     c = cluster_problems(inputs, judge, model=model, cache=cache, report=ctx.report)
     pairs = [(c[x["id"]]["count"], x["distinct"], len(x["approaches"])) for x in items]
     n = len(pairs)
@@ -1159,6 +1179,15 @@ def run_calibration(ctx, judge, cache, model, out):
             "mean_judge_count": sum(a for a, _, _ in pairs) / n if n else None,
             "mean_label_count": sum(b for _, b, _ in pairs) / n if n else None,
             "all_distinct_agreement": po, "all_distinct_kappa": kappa, "judged_pairs": len(cache.data)}
+
+
+def calibration_inputs(ctx):
+    """(release data, items, judge inputs) of the calibration set (the listed approaches of each problem)."""
+    from .data import approach_text
+    data = read_json(ctx.root / ctx.cfg["judge"]["calibration_file"])
+    items = data["items"][:ctx.cfg["judge"].get("calibration_limit") or None]
+    inputs = [{"id": x["id"], "problem": x["problem"], "texts": [approach_text(a) for a in x["approaches"]]} for x in items]
+    return data, items, inputs
 
 
 # ---------------------------------------------------------------- pilot decision
@@ -1417,10 +1446,12 @@ def run_grpo(ctx, t, out):
     order = shuffled(ids, p["seed"], "grpo-order", p["task"])   # the same for every condition of a seed
     per = R["problems_per_update"]
     steps = []
-    for u in range(R["updates"]):
+    # updates / track: set only by the sft-diffusion-v0.3 long-RL runs (more updates of the same schedule: the first
+    # grpo.updates steps are those of the main run); main-study tasks have neither key, so their plan is unchanged
+    for u in range(int(p.get("updates") or R["updates"])):
         chosen = [order[(u * per + j) % len(order)] for j in range(per)]
         steps.append({"problems": chosen, "cycle": (u * per) // len(order)})
-    track = tracked(cfg, p["study"])
+    track = bool(p["track"]) if "track" in p else tracked(cfg, p["study"])
     plan = {"kind": "grpo", "model": p["student"], "condition": p["condition"], "seed": p["seed"],
             "start": {"task": p["start"], "adapter": start["adapter"], "sha256": start["adapter_sha256"]},
             "lr": R["lr"], "clip": R["clip"], "group": R["group"], "temperature": R["temperature"],

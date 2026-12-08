@@ -229,6 +229,8 @@ def analyze(ctx):
     out["intermediate_check"] = check_intermediate(out["intermediate"], cfg)
     out["gpu_hours"] = gpu_hours(ctx)
     out["planned"] = planned_analysis(ctx, values, alpha)
+    from . import v03
+    out["v03"] = v03.analysis(ctx, values, alpha)
     return out
 
 
@@ -387,55 +389,63 @@ def intermediate(ctx):
                              problems, track.samples samples, evaluation sampler and seeds) at every track step
                              (every track.every updates and the final update; track task).
     Steps without a value are listed under "missing" (never filled in). Returns a list of run records."""
+    from . import v03
     from .grid import grpo_id, track_steps, tracked
+    cfg = ctx.cfg
+    out = []
+    for st in studies(cfg, ctx):
+        for cond in cfg["conditions"]:
+            for seed in st["seeds"]:
+                out.append(run_record(ctx, st, cond, seed, grpo_id(st, cond, seed), int(cfg["grpo"]["updates"]),
+                                      track_steps(cfg), tracked(cfg, st["name"])))
+    if v03.enabled(cfg):   # sft-diffusion-v0.3 long-RL runs: the same two series up to their last update
+        for st, cond, seed, rid in v03.long_runs(cfg, ctx):
+            out.append(run_record(ctx, st, cond, seed, rid, v03.long_updates(cfg), v03.long_steps(cfg), True))
+    return out
+
+
+def run_record(ctx, st, cond, seed, rid, updates, steps, is_tracked):
+    """The intermediate record of one GRPO run (see intermediate)."""
     from .util import read_jsonl
     cfg = ctx.cfg
     T, E = cfg["track"], cfg["eval"]
-    updates = int(cfg["grpo"]["updates"])
-    steps = track_steps(cfg)
-    out = []
-    for st in studies(cfg, ctx):
-        set_name = cfg["tasks"][st["task"]]["eval_set"]
-        for cond in cfg["conditions"]:
-            for seed in st["seeds"]:
-                rid = grpo_id(st, cond, seed)
-                g = ctx.complete(rid)
-                if g is not None and g.get("train_rewards") is not None:
-                    train = [{"update": r["update"], "reward_mean": r["reward_mean"],
-                              "identical_groups": r["identical_groups"]} for r in g["train_rewards"]]
-                    state = "complete"
-                else:
-                    path = ctx.runs / PAIR / rid / "run" / "updates.jsonl"
-                    rows = read_jsonl(path) if path.exists() else []
-                    train = [{"update": k + 1, "reward_mean": r["reward_mean"], "identical_groups": r["identical_groups"]}
-                             for k, r in enumerate(rows)]
-                    state = "running" if rows else "not started"
-                have = {r["update"] for r in train}
-                rec = {"study": st["name"], "student": st["student"], "task": st["task"], "condition": label(cond),
-                       "seed": seed, "grpo": state, "updates": updates,
-                       TRAIN_SERIES: {"protocol": f"mean 0/1 reward of the update's {cfg['grpo']['problems_per_update']}"
-                                                  f" x {cfg['grpo']['group']} training rollouts (T "
-                                                  f"{cfg['grpo']['temperature']})",
-                                      "points": train,
-                                      "missing": [u for u in range(1, updates + 1) if u not in have]}}
-                if tracked(cfg, st["name"]):
-                    t = ctx.complete(f"{rid}/track")
-                    pts = []
-                    for snap in (t or {}).get("snapshots", []):
-                        curve = snap.get("pass@k") or []
-                        pts.append({"update": snap["step"], "pass@1": snap["pass@1"],
-                                    "pass@16": curve[15] if len(curve) >= 16 else None,
-                                    "adapter_sha256": snap.get("adapter_sha256")})
-                    got = {q["update"] for q in pts}
-                    rec[HELDOUT_SERIES] = {"protocol": f"{set_name}: first {T['problems']} judge-subset problems, "
-                                                       f"{T['samples']} samples, T {E['temperature']}, eval seed "
-                                                       f"{E['eval_seed']}",
-                                           "steps": steps, "points": pts, "missing": [u for u in steps if u not in got]}
-                else:
-                    rec[HELDOUT_SERIES] = {"protocol": "not tracked (study not in track.studies)", "steps": [],
-                                           "points": [], "missing": []}
-                out.append(rec)
-    return out
+    set_name = cfg["tasks"][st["task"]]["eval_set"]
+    g = ctx.complete(rid)
+    if g is not None and g.get("train_rewards") is not None:
+        train = [{"update": r["update"], "reward_mean": r["reward_mean"],
+                  "identical_groups": r["identical_groups"]} for r in g["train_rewards"]]
+        state = "complete"
+    else:
+        path = ctx.runs / PAIR / rid / "run" / "updates.jsonl"
+        rows = read_jsonl(path) if path.exists() else []
+        train = [{"update": k + 1, "reward_mean": r["reward_mean"], "identical_groups": r["identical_groups"]}
+                 for k, r in enumerate(rows)]
+        state = "running" if rows else "not started"
+    have = {r["update"] for r in train}
+    rec = {"study": st["name"], "student": st["student"], "task": st["task"], "condition": label(cond),
+           "seed": seed, "grpo": state, "updates": updates, "tracked": bool(is_tracked),
+           TRAIN_SERIES: {"protocol": f"mean 0/1 reward of the update's {cfg['grpo']['problems_per_update']}"
+                                      f" x {cfg['grpo']['group']} training rollouts (T "
+                                      f"{cfg['grpo']['temperature']})",
+                          "points": train,
+                          "missing": [u for u in range(1, updates + 1) if u not in have]}}
+    if is_tracked:
+        t = ctx.complete(f"{rid}/track")
+        pts = []
+        for snap in (t or {}).get("snapshots", []):
+            curve = snap.get("pass@k") or []
+            pts.append({"update": snap["step"], "pass@1": snap["pass@1"],
+                        "pass@16": curve[15] if len(curve) >= 16 else None,
+                        "adapter_sha256": snap.get("adapter_sha256")})
+        got = {q["update"] for q in pts}
+        rec[HELDOUT_SERIES] = {"protocol": f"{set_name}: first {T['problems']} judge-subset problems, "
+                                           f"{T['samples']} samples, T {E['temperature']}, eval seed "
+                                           f"{E['eval_seed']}",
+                               "steps": steps, "points": pts, "missing": [u for u in steps if u not in got]}
+    else:
+        rec[HELDOUT_SERIES] = {"protocol": "not tracked (study not in track.studies)", "steps": [],
+                               "points": [], "missing": []}
+    return rec
 
 
 def check_intermediate(records, cfg, max_interval=25):
@@ -452,6 +462,13 @@ def check_intermediate(records, cfg, max_interval=25):
             for seed in st["seeds"]:
                 if (st["name"], label(cond), seed) not in keys:
                     problems.append(f"{st['name']} {label(cond)} s{seed}: no record")
+    from . import v03
+    L = v03.long_study(cfg) if v03.enabled(cfg) else None
+    if L is not None and any(r["study"] == L["main"] for r in records):   # v0.3 long RL: every arm and seed
+        for cond in v03.vcfg(cfg)["long_rl"]["conditions"]:
+            for seed in L["seeds"]:
+                if (L["name"], label(cond), seed) not in keys:
+                    problems.append(f"{L['name']} {label(cond)} s{seed}: no record")
     every = int(cfg["track"]["every"])
     if every > max_interval:
         problems.append(f"track.every {every} > {max_interval}")
@@ -460,7 +477,7 @@ def check_intermediate(records, cfg, max_interval=25):
         tr, ho = r[TRAIN_SERIES], r[HELDOUT_SERIES]
         if r["grpo"] == "complete" and tr["missing"]:
             problems.append(f"{tag_}: training-batch reward missing at updates {tr['missing'][:5]}")
-        if r["study"] in cfg["track"]["studies"]:
+        if r.get("tracked", r["study"] in cfg["track"]["studies"]):
             s = ho["steps"]
             gaps = [b - a for a, b in zip([0] + s, s)]
             if not s or max(gaps) > max_interval or s[-1] != r["updates"]:
@@ -663,6 +680,8 @@ def report_text(result):
         lines.append(f"\n== studies not run: {result['not_run']} — " + "; ".join(
             f"{u.get('model')}: {u.get('error', '')[:200]}" for u in result.get("unavailable", [])))
     lines += planned_text(result.get("planned"))
+    from . import v03
+    lines += v03.text(result.get("v03"))
     lines.append("\n== generators")
     for k, v in result["generators"].items():
         lines.append(f"  {k}: {json.dumps(v, default=str)[:1500]}")

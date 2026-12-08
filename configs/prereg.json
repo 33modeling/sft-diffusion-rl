@@ -73,8 +73,8 @@
  ],
  "not_hypotheses": "comparisons expected regardless of the question (RL raises accuracy, more data raises SFT accuracy) are not counted",
  "config_sha256": {
-  "configs/main.json": "8bb952314c52185bd4cdaf076a6d0b6e55259236333f0b59850ee37f0099edbb",
-  "configs/h100.json": "cba3d9f28feffd58bddcd2d8f2081684cab4447c74bc8da461ae00421380ac5e"
+  "configs/main.json": "a0e7f183acb5a878508bce898d817b492e66b55d04bd86873e87289f2c9c59c9",
+  "configs/h100.json": "0be40678cf09d71084e5a7a2e1453ad74ff02717b54a6509cc3b32aac38fd08d"
  },
  "data_sha256": "806fac6eacd3aea1b6b8ecbf89582c21752e64693be795c9eefef29b234777db",
  "calibration_sha256": "3780b7ffcbffe7c4df2b1f05a0ee4e5de247169a41848a8e335f40488a37106e",
@@ -86,7 +86,8 @@
   "2026-12-03 amendment before any run (code review; no task had started, no output existed): (1) intermediate records: held-out tracking and GRPO snapshots every 25 updates (was 32) in all four studies (was primary only), evaluated at 25..200 including the final adapter, per-update training-batch rewards exported separately from the held-out values, curve windows and resume checkpoints every 25 updates; reason: the lab's recording rule (values every <= 25 updates for every compared arm and model, training and held-out series kept apart, exports verified); (2) answer rule: number + letter tails ('2i', '2n', '5x') and '\\text{ and }'-joined answers no longer score as the number; reference solutions still score 100% against their own answers (MATH train 7,498, GSM8K train 7,473, MATH-500 500, GSM8K test 1,319); reason: false positives in rewards and evaluation; (3) judge inputs of generator samples use verified samples, as the judge definition states; (4) analysis: incomplete seeds and all-equal differences give no p-value instead of a test on a subset or p = 0; (5) secondary approach count on the common subset of problems, next to the unchanged registered measure; (6) near-duplicate check added, 16 MATH training problems dropped; reason: a reworded MATH-500 problem was in the pool; (7)-(10) lease ownership checks, infilling body cut at its first end token, resume reproducibility documented, docstring fix. Hypotheses, conditions, tests, alpha, metrics of H1-H4 and the pilot rule are unchanged. Details: docs/DESIGN.md Part 3.",
   "2026-12-03 amendment before any run (no task had started): Dream pilot grid widened for diversity, 12 -> 21 settings (temperature 1.2 and alg_temp 1.0 added; origin once per temperature since it ignores alg_temp); rule, floor, gate, AR settings unchanged. Reason: the premise is that Dream adds diversity, so the pilot offers its most diverse usable samplers. Details: docs/DESIGN.md Part 4.",
   "2026-12-04 amendment before any run (code review; no task had started, no output existed): (1) the AR generator samples with transformers and its unmerged float32 adapter (generators.ar.engine \"hf\", was \"auto\" = vLLM when importable on a bf16 merge that rounded away most of the LoRA update), the same way as Dream; (2) Dream infilling batches rows by suffix length (Dream unmasks a batch-average count per step); (3) the final tracking snapshot is the tracking subset of the final evaluation's rows (the same draw), not a second sampling pass; (4) model downloads fetch the commits pinned in configs/h100.json. Hypotheses, conditions, tests, alpha, metrics and the pilot rule are unchanged.",
-  "2026-12-05 addition while the main study runs (generator pilot and generation in progress; no pilot decision, no student result existed): the Planned Diffusion follow-up (section planned_diffusion, configs/main.json \"planned\", docs/PLAN-planned-diffusion.md, DESIGN.md Part 5). configs/main.json gains only the \"planned\" section (every other key byte-identical in value; new sha256 above). Hypotheses H1-H4, conditions A-E, tests, alpha, the pilot rule and every task of the main queue (ids, dependencies, parameters, estimates) are unchanged; the follow-up's tasks are listed only after trigger T1 or T2."
+  "2026-12-05 addition while the main study runs (generator pilot and generation in progress; no pilot decision, no student result existed): the Planned Diffusion follow-up (section planned_diffusion, configs/main.json \"planned\", docs/PLAN-planned-diffusion.md, DESIGN.md Part 5). configs/main.json gains only the \"planned\" section (every other key byte-identical in value; new sha256 above). Hypotheses H1-H4, conditions A-E, tests, alpha, the pilot rule and every task of the main queue (ids, dependencies, parameters, estimates) are unchanged; the follow-up's tasks are listed only after trigger T1 or T2.",
+  "2026-12-08 addition while the main study runs (sft-diffusion-v0.3; no student result existed outside the cluster and none was looked at): long RL to 600 updates for A, B, C', D (H7a, H7b), a second judge of another model family (H8, agreement, pilot rule re-run), base-student log-likelihood of each source's SFT data (descriptive). configs/main.json gains only the \"v03\" section, configs/h100.json only the microsoft/phi-4 pin (new sha256 above); every task of the main queue and of the Planned Diffusion follow-up is unchanged; the v0.3 tasks are listed last. Details: section v03, docs/DESIGN-v0.3.md, DESIGN.md Part 6."
  ],
  "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
  "planned_diffusion": {
@@ -140,6 +141,80 @@
    "students": 120.5,
    "total": 778.1,
    "note": "planning estimates from configs/main.json (planned.estimates_hours and the main estimates), python -m sdrl queue dry-run with a trigger set; not measurements"
+  }
+ },
+ "v03": {
+  "registered": "2026-12-08, sft-diffusion-v0.3, while the main study runs; no student result (SFT evaluation, GRPO run or GRPO evaluation) existed in any copy outside the cluster, and none was looked at",
+  "design": "docs/DESIGN-v0.3.md",
+  "code": "src/sdrl/v03.py; configs/main.json \"v03\"; tasks v03/... listed last in the queue",
+  "scope": "three additions; hypotheses H1-H4, conditions A-E, the pilot rule, the Planned Diffusion follow-up and every task of the main queue are unchanged (tests/test_v03.py)",
+  "X1_long_rl": {
+   "what": "GRPO for 600 updates (main: 200) from the primary study's SFT adapters of A, B, C', D, seeds 11-88; the same problem order continued (the first 200 updates use the main run's problems), the same hyperparameters, a fresh AdamW as in every GRPO run; snapshot adapters, resume checkpoints and held-out tracking (first 100 judge-subset MATH-500 problems, 16 samples, T 0.6) every 25 updates (25..600); training-batch reward of every update kept separately; final evaluation 64 samples on MATH-500 (pass@1, pass@k AUC) and its approach judge",
+   "study_name": "primary-long"
+  },
+  "X2_judge2": {
+   "what": "microsoft/phi-4 (pinned 2db69c1c, MIT; another family than the Qwen generators, the Qwen students and the Qwen3 judge) with the same prompt, answer letters, grouping rule and inputs as the registered judge: calibration set, the 25 first-stage pilot settings, pre-RL evaluations of the primary study (6 conditions x 8 seeds); pairwise agreement and Cohen's kappa with the Qwen3-14B judgments of the same pairs; the pilot rule and gate re-run with its counts (recorded only; the main study keeps the registered decision)"
+  },
+  "X3_fit": {
+   "what": "per study, token negative log-likelihood under the base student (fresh LoRA adapter, B = 0) of the SFT examples on the intersection problems: reference, Dream, AR and AR' selected solutions in the student's SFT format; descriptive, no test"
+  },
+  "hypotheses": {
+   "H7a": {
+    "comparison": "B > D",
+    "metric": "pass@1 after 600 GRPO updates (64 samples, MATH-500)",
+    "test": "one-sided paired t over the 8 seeds"
+   },
+   "H7b": {
+    "comparison": "B > C'",
+    "metric": "pass@1 after 600 GRPO updates",
+    "test": "one-sided paired t over the 8 seeds"
+   },
+   "H8": {
+    "comparison": "B > C' and B > A",
+    "metric": "pre-RL approach count with the second judge (H3's measure)",
+    "test": "both one-sided paired t tests reject (as H3)"
+   }
+  },
+  "family": {
+   "H7": [
+    "H7a",
+    "H7b"
+   ],
+   "adjustment": "Holm within {H7a, H7b}; H8 as H3 (both must reject, no adjustment); separate from the main family {H1, H2}"
+  },
+  "recorded": [
+   "pass@k AUC (k = 1..64) after 600 updates, B - A > -1 point (t on B - A + 1)",
+   "budget control: pass@1 of B after the main run's 200 updates minus A after 600 updates (one-sided t, and non-inferiority with margin 1 point)",
+   "pass@1 after 600 minus after 200, per condition (same seed)",
+   "held-out pass@1 / pass@16 every 25 updates and training-batch reward per update, separate series",
+   "judge agreement (raw, kappa), calibration of the second judge, pilot rule with the second judge (same Dream / AR' choice, same gate), Spearman of the 25 settings' approach counts",
+   "data fit: token NLL per source, mean target tokens, per-problem paired difference to the reference"
+  ],
+  "alpha": 0.05,
+  "literature": {
+   "long_rl": [
+    "2505.24864 ProRL (prolonged RL keeps changing pass@k and the reasoning boundary)",
+    "2504.13837 Yue et al. (RLVR narrows pass@k at large k)",
+    "2507.14843 The Invisible Leash",
+    "2510.13786 The Art of Scaling RL Compute for LLMs"
+   ],
+   "judge2": [
+    "2404.13076 LLM evaluators recognize and favor their own generations",
+    "2306.05685 Judging LLM-as-a-Judge",
+    "2606.29985 approach- vs surface-level diversity (judge calibration source)",
+    "2412.08905 Phi-4 technical report"
+   ],
+   "fit": [
+    "2402.11192 I Learn Better If You Speak My Language",
+    "2502.04194 The Best Instruction-Tuning Data are Those That Fit"
+   ]
+  },
+  "planned_gpu_hours": {
+   "long_rl": 242.4,
+   "judge2": 16.1,
+   "fit": 0.9,
+   "total": 259.4,
+   "note": "estimates from configs/main.json estimates_hours (python -m sdrl queue dry-run), not measurements"
   }
  }
 }

@@ -243,3 +243,17 @@ estimates; tests/test_planned.py): student tasks built by one helper (grid.stude
 of sources (grid.select_from), the SFT plan reads its selection task and matched condition from the task (defaults:
 select/<task>/g<seed>, B), the pilot statistics take a path prefix, the judge reads the PD pilot (on "pd-pilot"),
 the H1/H2 family is one function (analysis.primary_family) that the report and trigger T2 both call.
+
+## Part 6: sft-diffusion-v0.3 additions (registered 2026-12-08, while the main study runs; nothing above changes)
+
+Three additions, listed last in the queue under `v03/` ids: X1 long RL (A, B, C', D of the primary study to 600
+GRPO updates from the same SFT adapters, held-out tracking and snapshots every 25 updates; H7a B > D, H7b B > C'
+after 600 updates, Holm over the pair; budget control B after 200 vs A after 600), X2 a second judge of another
+model family (microsoft/phi-4) on the registered judge's inputs (calibration, pilot, pre-RL evaluations of the
+primary study) with pairwise agreement and H8 (H3 with the second judge), X3 the base student's log-likelihood of
+each source's SFT data (descriptive). Design, literature, GPU hours (about 259): docs/DESIGN-v0.3.md. Registration:
+configs/prereg.json "v03". Settings: configs/main.json "v03". Code: src/sdrl/v03.py. Shared code was changed
+without changing the main study's behaviour: `run_grpo` reads an update count and a tracking flag only from tasks
+that set them (only v0.3 tasks do), `run_judge` takes the judge model from the task when set and its input
+building moved to `judge_sets`, the calibration inputs to `calibration_inputs`, the intermediate record of one run
+to `analysis.run_record`. The main queue of 3,150 tasks is identical task for task (tests/test_v03.py).

@@ -119,6 +119,15 @@ docs/PLAN-planned-diffusion.md (Korean). The queue adds it by itself when trigge
 and for infilling) or T2 (primary study: H1 or H2 not supported after Holm) holds; same three commands. About 778
 GPU-h more (PD generation over the MATH pool 562.5). Nothing of the main study changes.
 
+## sft-diffusion-v0.3 additions (registered 2026-12-08)
+
+docs/DESIGN-v0.3.md. Listed last in the same queue (same three commands): X1 long RL, A / B / C' / D of the primary
+study to 600 GRPO updates from the same SFT adapters (snapshots, resume points and held-out tracking every 25
+updates, training-batch reward per update; H7a B > D, H7b B > C' after 600 updates; B after 200 vs A after 600);
+X2 a second judge, microsoft/phi-4, on the registered judge's inputs (agreement, H3 and the pilot rule re-run);
+X3 base-student log-likelihood of each source's SFT data. About 259 GPU-h (estimate). Nothing of the main study
+changes.
+
 ## Layout
 
     src/sdrl/   grid.py (task queue + executors), lease.py, models.py, status.py (copied/adapted from opdgrid),
@@ -126,7 +135,7 @@ GPU-h more (PD generation over the MATH pool 562.5). Nothing of the main study c
                 pilot.py (pilot grid, selection rule, gate), judge.py (LLM judge, grouping, approach count),
                 diffusion.py (masked-diffusion loss), dream_compat.py (incl. float64 draws), runtime.py,
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
-                analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up)
+                analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions)
     configs/    main.json, h100.json (pins), smoke.json (tiny settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)

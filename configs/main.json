@@ -94,5 +94,13 @@
    "sampling_per_1000_samples": {"gsm8k": 1.3, "math": 4.7},
    "gen_sft_factor": 1.1
   }
+ },
+ "v03": {
+  "note": "sft-diffusion-v0.3 (registered 2026-12-08 while the main study runs, before any student result; docs/DESIGN-v0.3.md, configs/prereg.json v03, src/sdrl/v03.py). Three additions, each listed last in the queue under v03/ ids; nothing of the main study or of the Planned Diffusion follow-up changes.",
+  "enabled": true,
+  "long_rl": {"study": "primary", "name": "primary-long", "conditions": ["A", "B", "Cp", "D"], "updates": 600,
+              "judge_final": true},
+  "judge2": {"model": "microsoft/phi-4", "calibration": true, "pilot": true, "studies": ["primary"]},
+  "fit": {"studies": ["primary", "rep-gsm8k", "rep-qwen3", "rep-olmo"], "micro_batch": 16}
  }
 }

@@ -24,7 +24,7 @@ def test_judge_inputs_use_verified_for_generators():
 def test_pilot_judge_and_stats_read_verified():
     import inspect
     from sdrl import grid
-    assert '"pid", "verified")' in inspect.getsource(grid.run_judge)
+    assert '"pid", "verified")' in inspect.getsource(grid.judge_sets)   # run_judge's inputs (v0.3 refactor)
     assert 'r["verified"] and r["j"] < J["samples"]' in inspect.getsource(grid.pilot_stats)
 
 
@@ -158,7 +158,7 @@ def test_tracking_every_25_in_all_studies():
     assert snapshot_steps(cfg) == [25, 50, 75, 100, 125, 150, 175]
     assert track_steps(cfg) == [25, 50, 75, 100, 125, 150, 175, 200]
     ctx = Context(cfg, root=ROOT)
-    tasks = build_queue(ctx)
+    tasks = [t for t in build_queue(ctx) if not t["id"].startswith("v03/")]   # v0.3 long RL: tests/test_v03.py
     grpo = [t for t in tasks if t["kind"] == "grpo"]
     track = {t["id"] for t in tasks if t["kind"] == "track"}
     assert len(grpo) == 138 and all(t["id"] + "/track" in track for t in grpo)
@@ -190,7 +190,9 @@ def plant_intermediate(ctx, skip=()):
 def test_intermediate_export_every_arm_study_and_25_updates(tmp_path):
     from sdrl.analysis import HELDOUT_SERIES, TRAIN_SERIES, check_intermediate, intermediate, write_intermediate
     from sdrl.grid import Context, load_config
-    ctx = Context(load_config(overrides={"paths": {"runs": str(tmp_path / "runs")}}), root=ROOT)
+    # the main study's runs (the v0.3 long runs and their check: tests/test_v03.py)
+    ctx = Context(load_config(overrides={"paths": {"runs": str(tmp_path / "runs")}, "v03": {"enabled": False}}),
+                  root=ROOT)
     plant_intermediate(ctx)
     recs = intermediate(ctx)
     assert len(recs) == 6 * (8 + 5 + 5 + 5)

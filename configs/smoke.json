@@ -19,5 +19,6 @@
  "track": {"every": 1, "problems": 2, "samples": 2},
  "runtime": {"device": "cpu", "vocab_chunk": 7, "checkpoint_every": 1},
  "queue": {"min_free_gb": 0},
- "planned": {"enabled": false}
+ "planned": {"enabled": false},
+ "v03": {"long_rl": {"updates": 5}, "judge2": {"model": "tiny-judge2"}, "fit": {"micro_batch": 4}}
 }

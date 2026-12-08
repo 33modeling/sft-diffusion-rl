@@ -44,7 +44,9 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           ("track", "RL tracking", "tasks"),
           # Planned Diffusion follow-up (listed only after a trigger fired; docs/PLAN-planned-diffusion.md)
           ("pd-prep", "PD annotate+SFT", "tasks"), ("pd-pilot", "PD pilot", "tasks"),
-          ("pd-generate", "PD generation", "tasks"), ("pd-students", "PD students", "tasks"))
+          ("pd-generate", "PD generation", "tasks"), ("pd-students", "PD students", "tasks"),
+          # sft-diffusion-v0.3 additions (docs/DESIGN-v0.3.md), last in the queue
+          ("v03-rl", "v0.3 long RL", "tasks"), ("v03-judge", "v0.3 judge 2", "tasks"), ("v03-fit", "v0.3 data fit", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s

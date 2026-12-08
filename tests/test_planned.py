@@ -260,8 +260,15 @@ def write(c, tid, value):
     write_json(c.runs / "sdrl" / tid / "COMPLETE.json", value)
 
 
+def main_queue(c):
+    """The queue without the sft-diffusion-v0.3 additions (v03/..., always listed last; tests/test_v03.py)."""
+    from sdrl.grid import build_queue
+    return [t for t in build_queue(c) if not t["id"].startswith("v03/")]
+
+
 def test_no_trigger_no_change_then_t1(ctx):
-    from sdrl.grid import build_queue, planned_trigger
+    from sdrl.grid import planned_trigger
+    build_queue = main_queue
     base = build_queue(ctx)
     assert len(base) == 3150 and not any(t["id"].startswith("planned/") for t in base)
     assert planned_trigger(ctx)["fired"] is False
@@ -308,7 +315,8 @@ def eval_values(c, values):
 
 
 def test_t2_fires_only_when_h1_or_h2_not_supported(ctx):
-    from sdrl.grid import build_queue, planned_trigger
+    from sdrl.grid import planned_trigger
+    build_queue = main_queue
     base = [t["id"] for t in build_queue(ctx)]
     up = [0.30 + 0.01 * k for k in range(8)]
     eval_values(ctx, {"B": [v + 0.05 + 0.001 * k for k, v in enumerate(up)], "D": up})
@@ -342,7 +350,7 @@ def test_recorded_trigger_persists_and_disabled_means_never(ctx):
     cfg["planned"] = {**cfg["planned"], "enabled": False}
     c2 = Context(cfg, root=ROOT)
     c2.runs = c.runs
-    assert not planned_trigger(c2)["fired"] and len(build_queue(c2)) == 3150
+    assert not planned_trigger(c2)["fired"] and len(main_queue(c2)) == 3150
 
 
 def test_annotation_kept_below_half_stops_with_a_message(ctx):

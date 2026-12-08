@@ -1,13 +1,14 @@
 {
  "name": "sdrl-h100",
- "note": "H100 nodes (80 GB): pinned model commits (checked on huggingface.co: 2026-12-02 for the first four, 2026-12-03 for OLMo-2 and Qwen3-14B). Learning settings, seeds, lengths and sizes are those of configs/main.json.",
+ "note": "H100 nodes (80 GB): pinned model commits (checked on huggingface.co: 2026-12-02 for the first four, 2026-12-03 for OLMo-2 and Qwen3-14B, 2026-12-08 for microsoft/phi-4, the v0.3 second judge, MIT, not gated). Learning settings, seeds, lengths and sizes are those of configs/main.json.",
  "model_revisions": {
   "Dream-org/Dream-v0-Instruct-7B": "05334cb9faaf763692dcf9d8737c642be2b2a6ae",
   "Qwen/Qwen2.5-7B-Instruct": "a09a35458c702b33eeacc393d103063234e8bc28",
   "Qwen/Qwen2.5-1.5B": "8faed761d45a263340a0528343f099c05c9a4323",
   "Qwen/Qwen3-1.7B-Base": "ea980cb0a6c2ae4b936e82123acc929f1cec04c1",
   "allenai/OLMo-2-0425-1B": "a1847dff35000b4271fa70afc5db10fd29fedbdf",
-  "Qwen/Qwen3-14B": "40c069824f4251a91eefaf281ebe4c544efd3e18"
+  "Qwen/Qwen3-14B": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+  "microsoft/phi-4": "2db69c1c3e91a05d2c64a3185acfbaf36f744e25"
  },
  "model_revisions_note": "sentence-transformers/all-MiniLM-L6-v2 is pinned at its first download ($WORK/model-revisions.json, merged after this file)"
 }

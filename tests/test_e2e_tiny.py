@@ -132,10 +132,12 @@ def test_eval_judge_track_and_calibration(finished):
             assert c["samples"] == n and len(c["pass@k"]) == n and c["entropy"] is not None
             assert c["heldout_loss"] > 0
             assert (c["pass@k_auc"] is not None) == (t["params"]["phase"] == "grpo")
+        n = t["params"].get("updates") or 3   # v0.3 long-RL runs: v03.long_rl.updates (smoke 5)
         if t["kind"] == "grpo":
-            assert [s["step"] for s in c["snapshots"]] == [1, 2]
+            assert [s["step"] for s in c["snapshots"]] == list(range(1, n)) and c["updates"] == n
         if t["kind"] == "track":   # every snapshot and the final adapter
-            assert [s["step"] for s in c["snapshots"]] == [1, 2, 3] and c["snapshots"][-1]["final"]
+            n = 5 if t["id"].startswith("v03/") else 3
+            assert [s["step"] for s in c["snapshots"]] == list(range(1, n + 1)) and c["snapshots"][-1]["final"]
     j = ctx.complete(next(t["id"] for t in tasks if t["id"].endswith("/track/judge")))
     assert set(j["sets"]) == {"u1", "u2", "u3"}
     cal = ctx.complete("judge/calibration")
@@ -175,18 +177,66 @@ def test_intermediate_records_exported(finished):
     cfg = ctx.cfg
     updates = cfg["grpo"]["updates"]
     st = cfg["studies"][0]
-    assert {(r["condition"], r["seed"]) for r in recs} == {(c.replace("Cp", "C′"), s) for c in cfg["conditions"]
+    main = [r for r in recs if r["study"] == "primary"]
+    long = [r for r in recs if r["study"] == "primary-long"]   # v0.3 long-RL runs (5 updates in the smoke config)
+    assert {(r["condition"], r["seed"]) for r in main} == {(c.replace("Cp", "C′"), s) for c in cfg["conditions"]
                                                           for s in st["seeds"]}
+    assert {(r["condition"], r["seed"]) for r in long} == {(c, s) for c in ("A", "B", "C′", "D") for s in st["seeds"]}
+    assert len(recs) == len(main) + len(long)
     for r in recs:
-        assert r["grpo"] == "complete"
-        assert [q["update"] for q in r[TRAIN_SERIES]["points"]] == list(range(1, updates + 1))
-        assert [q["update"] for q in r[HELDOUT_SERIES]["points"]] == [1, 2, 3] and not r[HELDOUT_SERIES]["missing"]
+        n = 5 if r["study"] == "primary-long" else updates
+        assert r["grpo"] == "complete" and r["updates"] == n
+        assert [q["update"] for q in r[TRAIN_SERIES]["points"]] == list(range(1, n + 1))
+        assert [q["update"] for q in r[HELDOUT_SERIES]["points"]] == list(range(1, n + 1))
+        assert not r[HELDOUT_SERIES]["missing"]
         assert all(0 <= q["reward_mean"] <= 1 for q in r[TRAIN_SERIES]["points"])
         assert "protocol" in r[HELDOUT_SERIES] and r[HELDOUT_SERIES]["protocol"] != r[TRAIN_SERIES]["protocol"]
     assert check_intermediate(recs, cfg) == [] and result["intermediate_check"] == []
     rows = read_jsonl(path.with_name("intermediate.jsonl"))
     assert {r["series"] for r in rows} == {TRAIN_SERIES, HELDOUT_SERIES}
     assert all(r["status"] == "measured" for r in rows)
-    assert len(rows) == len(recs) * (updates + 3)
+    assert len(rows) == len(main) * (updates + 3) + len(long) * (5 + 5)
     held = [r for r in rows if r["series"] == HELDOUT_SERIES]
     assert all("pass@1" in r and "reward_mean" not in r for r in held)
+
+
+def test_v03_additions(finished):
+    """sft-diffusion-v0.3 (src/sdrl/v03.py): long RL from the main SFT adapters (the first updates on the main run's
+    problems), the second judge with its pairwise agreement and the pilot rule re-run, the data-fit measurement, and
+    the report section. The smoke run uses FakeJudge for both judges, so they agree on every pair."""
+    from sdrl.analysis import report_text, write_analysis
+    from sdrl.grid import grpo_id
+    from sdrl.util import read_json
+    ctx, tasks, *_ = finished
+    st = ctx.cfg["studies"][0]
+    for cond in ("A", "B", "Cp", "D"):
+        for seed in st["seeds"]:
+            rid = "v03/" + grpo_id(st, cond, seed)
+            g = ctx.complete(rid)
+            assert g["updates"] == 5 and len(g["train_rewards"]) == 5
+            plan = read_json(ctx.runs / "sdrl" / rid / "run" / "plan.json")
+            main = read_json(ctx.runs / "sdrl" / grpo_id(st, cond, seed) / "run" / "plan.json")
+            assert plan["start"] == main["start"] and plan["steps"][:3] == main["steps"]
+            assert ctx.complete(rid + "/eval")["samples"] == ctx.cfg["eval"]["samples_grpo"]
+            assert ctx.complete(rid + "/eval/judge") is not None
+    judged = [t for t in tasks if t["kind"] == "judge2"]
+    assert {t["params"]["on"] for t in judged} == {"calibration", "pilot", "eval"}
+    for t in judged:
+        c = ctx.complete(t["id"])
+        for a in c["agreement"].values():
+            assert a["missing"] == 0 and (a["pairs"] == 0 or (a["agreement"] == 1.0)), (t["id"], a, c["first_judge"], c["second_judge"])
+    d = ctx.complete("v03/judge2/pilot/decide")
+    assert d["same_as_first"] == {"diffusion": True, "ar_prime": True, "gate": True}
+    fit = ctx.complete(next(t["id"] for t in tasks if t["kind"] == "fit"))
+    assert set(fit["sources"]) == {"reference", "diffusion", "ar", "ar-div"}
+    assert all(v["token_nll"] > 0 for v in fit["sources"].values())
+    _, result = write_analysis(ctx)
+    v = result["v03"]
+    assert v["long_rl"]["H7a"]["n"] == 2 and "p_holm" in v["long_rl"]["H7b"]
+    assert v["long_rl"]["budget B(main) - A(long)"]["n"] == 2
+    assert set(v["long_rl"]["curves"]["B"]) == {"1", "2", "3", "4", "5"}
+    assert v["judge2"]["agreement_pooled"]["agreement"] == 1.0 and "primary" in v["judge2"]["H8"]
+    text = report_text(result)
+    for part in ("sft-diffusion-v0.3", "H7a pass@1 end B-D", "budget B(main)-A(long)", "second judge",
+                 "H8 primary", "X3 base-student log-likelihood", "check: ok"):
+        assert part in text, part
