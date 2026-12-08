@@ -88,24 +88,19 @@ def test_box_on_real_queue_screen(tmp_path):
     finally:
         grid.execute = orig
     lines = screen.splitlines()
-    assert re.match(r"sft-diffusion-rl status · code \S+ · \d{4}-\d\d-\d\d \d\d:\d\d KST$", lines[0])
-    m = re.match(r"┃ LEFT ([\d,]+) of ([\d,]+)   RUNNING ([\d,]+)   DONE ([\d,]+)   FAILED ([\d,]+)   WAITING ([\d,]+)$",
-                 lines[-2])
-    assert m, lines[-4:]
-    left, total, running, done, failed, waiting = (int(x.replace(",", "")) for x in m.groups())
-    assert total == len(tasks) and done == 5 and failed == 1 and running == 0
-    assert left == total - done == running + failed + waiting
-    assert lines[-1].startswith("┃ no node is working · start:")
-    t = next(i for i, x in enumerate(lines) if x.startswith(" total "))
-    assert re.search(rf" total +{done:,}/{total:,} +{running} +{left:,} +{failed} ", lines[t]) and t == len(lines) - 4
-    assert any(x.startswith(" needs attention (1)") for x in lines) and any("STOPPED: RuntimeError: boom" in x for x in lines)
-    assert any(x.startswith(" nodes 0 working") for x in lines)
-    assert "this node" not in screen and " health" not in screen and len(lines) <= 32
-    assert "box check" not in screen and "screen counts disagree" not in screen and "interim pass@1" not in screen
+    assert re.match(r"sft-diffusion-rl status \| code \S+ \| \d\d-\d\d \d\d:\d\d KST$", lines[0])
+    m = re.match(r"NODES (\d+) live \| RUN (\d+) READY (\d+) WAIT (\d+) RETRY (\d+) DONE (\d+) FAIL (\d+)$", lines[1])
+    assert m, lines[:4]
+    nodes, running, ready, waiting, retrying, done, failed = (int(x) for x in m.groups())
+    assert done == 5 and failed + retrying == 1 and running == 0 and nodes == 0
+    assert running + ready + waiting + retrying + done + failed == len(tasks)
+    assert lines[2].startswith(f"TOTAL {len(tasks)} tasks = main study ")
+    assert lines[3].startswith(f"LEFT {len(tasks) - done}/{len(tasks)} tasks")
+    assert "no live node" in screen and "this node" not in screen and " health" not in screen
     # --full: every detail section between the title and the same bottom block, box still the last two lines
     full_lines = full.splitlines()
     assert "this node" in full and " health" in full and "results: bash scripts/run.sh report" in full
-    assert full_lines[-2:] == lines[-2:] and full_lines[0].startswith("sft-diffusion-rl status")
+    assert full_lines[-2].startswith("┃ LEFT") and full_lines[0].startswith("sft-diffusion-rl status")
     assert full_lines.index(next(x for x in full_lines if x.startswith(" total "))) == len(full_lines) - 4
 
 

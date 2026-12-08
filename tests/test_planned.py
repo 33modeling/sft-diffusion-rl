@@ -375,4 +375,4 @@ def test_status_shows_pd_stages(ctx):
     screen = format_status(status(c, Leases(c.runs)), gpus=[], host="here", width=140)
     assert "PD annotate+SFT" in screen and "PD students" in screen and "screen counts disagree" not in screen
     lines = screen.rstrip("\n").splitlines()
-    assert lines[-2].startswith("┃ LEFT") and len(lines) <= 30
+    assert "-- planned diffusion" in lines and lines[1].startswith("NODES ")

@@ -1274,11 +1274,95 @@ def bottom_screen(model, head, counts, rows, broken, hung, width):
     return "\n".join(out) + "\n"
 
 # ================================================================ screen
+# ================================================================ compact screen (default)
+BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pilot": "pilot: sample + score generator settings",
+              "judge": "judge which approach each sample uses", "generate": "generate the SFT data (shards)",
+              "select": "pick the generator setting", "sft": "student SFT runs", "sft-eval": "evaluate SFT students",
+              "grpo": "student GRPO runs", "grpo-eval": "evaluate GRPO students", "track": "held-out curve points",
+              "pd-prep": "PD annotate + SFT", "pd-pilot": "PD pilot", "pd-generate": "PD generation",
+              "pd-students": "PD students", "v03-rl": "v0.3 GRPO to 600 updates", "v03-judge": "v0.3 second judge (phi-4)",
+              "v03-fit": "v0.3 data fit (NLL)"}
+
+
+def _study(block):
+    return "v0.3" if block.startswith("v03") else "planned diffusion" if block.startswith("pd-") else "main study"
+
+
+def compact(model, *, root=None, width=None):
+    """Default screen: one counts line, what the total is made of, live nodes only (what each runs), every block with
+    done/total and what it is, STOPPED tasks. Dead nodes and health checks are only in status --full."""
+    import shutil
+    from collections import Counter
+    width = width or max(80, min(shutil.get_terminal_size((120, 40)).columns, 170))
+    now = model["now"]
+    recs = model["records"]
+    n = Counter(r["state"] for r in recs)
+    live = [w for w in model["workers"] if w["state"] in ("running", "busy", "starting", "idle")]
+    hosts = {}
+    for w in live:
+        h = hosts.setdefault(w["host"], {"gpus": 0, "states": set()})
+        h["gpus"] += w["gpus"]
+        h["states"].add(w["state"])
+    running = [r for r in recs if r["state"] == "running"]
+    for r in running:
+        hosts.setdefault(r["host"], {"gpus": r.get("gpus", 1), "states": {"running"}})
+    left = len(recs) - n["done"]
+    study = Counter(_study(r["block"]) for r in recs)
+    out = [f"sft-diffusion-rl status | code {code_version(root or Path(__file__).resolve().parents[2])} | {kst(now)} KST",
+           f"NODES {len(hosts)} live | RUN {n['running']} READY {n['ready']} WAIT {n['waiting']} "
+           f"RETRY {n['retrying']} DONE {n['done']} FAIL {n['person']}",
+           f"TOTAL {len(recs)} tasks = " + " + ".join(f"{k} {v}" for k, v in study.items())]
+    e = model.get("eta")
+    if left == 0:
+        out.append(f"ALL DONE {n['done']}/{len(recs)}")
+    else:
+        when = range_text(e["low"], e["high"], now)[1].replace("\u2013", "-") if e else "unknown (no live node working)"
+        out.append(f"LEFT {left}/{len(recs)} tasks | ETA {when}")
+    out.append("")
+    if hosts:
+        out.append(f"{'node':<22}{'gpus':<6}{'state':<7}running")
+        for host in sorted(hosts, key=natural):
+            mine = Counter(BLOCK_LABEL.get(r["block"], r["block"]) for r in running if r["host"] == host)
+            state = "RUN" if mine else ("IDLE" if "idle" in hosts[host]["states"] else "START")
+            what = ", ".join(f"{k} x{v}" for k, v in sorted(mine.items())) or "-"
+            out.append(clip(f"{host:<22}{hosts[host]['gpus']:<6}{state:<7}{what}", width))
+    else:
+        out.append("no live node (start: bash scripts/run.sh)")
+    out.append("")
+    counts = stage_counts(model)
+    order = [b for b, _, _ in BLOCKS] + sorted(b for b in counts if b not in BLOCK_LABEL)
+    out.append(f"{'step':<18}{'done/total':>11}{'left':>6}{'run':>5}{'wait':>6}{'fail':>6}  what")
+    cur = None
+    for b in order:
+        c = counts.get(b)
+        if not c or not c["total"]:
+            continue
+        if _study(b) != cur:
+            cur = _study(b)
+            out.append(f"-- {cur}")
+        mark = "  done" if c["done"] == c["total"] else ""
+        out.append(clip(f"{BLOCK_LABEL.get(b, b)[:17]:<18}{str(c['done']) + '/' + str(c['total']):>11}"
+                        f"{c['total'] - c['done']:>6}{c['running']:>5}{c['waiting'] + c['ready']:>6}"
+                        f"{c['person'] + c['retrying']:>6}  {BLOCK_WHAT.get(b, '')}{mark}", width))
+    stopped = [r for r in recs if r["state"] == "person"]
+    if stopped:
+        out += ["", f"STOPPED {len(stopped)} (fix, then bash scripts/run.sh: it retries them)"]
+        for r in stopped[:10]:
+            out.append(clip(f"  {r['id']} @{r.get('host') or '?'}: {last_error(r)}", width))
+        if len(stopped) > 10:
+            out.append(f"  ... {len(stopped) - 10} more (status --full)")
+    if (Path(model["runs"]) / "STOP").exists():
+        out += ["", "STOP REQUESTED: workers stop after their current task"]
+    return "\n".join(out) + "\n"
+
+
 def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=None, ctx=None, full=False):
     """Title, (full=True: every detail section), needs attention, nodes line, stage table, summary box last.
     The default screen stays about 30 lines for any number of nodes and tasks; per-task and per-node lines are
     only in full (status --full, and the report)."""
     import shutil
+    if not full:
+        return compact(model, root=root, width=width)
     now = model["now"]
     width = width or max(80, min(shutil.get_terminal_size((120, 40)).columns, 170))
     host = short_host(host or socket.gethostname())
