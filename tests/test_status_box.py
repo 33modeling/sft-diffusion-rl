@@ -89,13 +89,14 @@ def test_box_on_real_queue_screen(tmp_path):
         grid.execute = orig
     lines = screen.splitlines()
     assert re.match(r"sft-diffusion-rl status \| code \S+ \| \d\d-\d\d \d\d:\d\d KST$", lines[0])
-    m = re.match(r"NODES (\d+) live \| RUN (\d+) READY (\d+) WAIT (\d+) RETRY (\d+) DONE (\d+) FAIL (\d+)$", lines[1])
+    m = re.match(r"EXPERIMENTS (\d+) = main study (\d+) \+ v0.3 (\d+)$", lines[1])
     assert m, lines[:4]
-    nodes, running, ready, waiting, retrying, done, failed = (int(x) for x in m.groups())
-    assert done == 5 and failed + retrying == 1 and running == 0 and nodes == 0
-    assert running + ready + waiting + retrying + done + failed == len(tasks)
-    assert lines[2].startswith(f"TOTAL {len(tasks)} tasks = main study ")
-    assert lines[3].startswith(f"LEFT {len(tasks) - done}/{len(tasks)} tasks")
+    assert int(m.group(1)) == int(m.group(2)) + int(m.group(3)) > 0
+    m = re.match(r"DONE (\d+) \| RUNNING (\d+) \| WAITING (\d+) \| FAILED (\d+) \| LEFT (\d+)/(\d+)$", lines[3])
+    assert m, lines[:5]
+    done, running, waiting, failed, left, total = (int(x) for x in m.groups())
+    assert done + running + waiting + failed == total == int(lines[1].split()[1]) and left == total - done
+    assert lines[5].startswith("PREPARATION (shared, needed before the experiments): 5/")
     assert "no live node" in screen and "this node" not in screen and " health" not in screen
     # --full: every detail section between the title and the same bottom block, box still the last two lines
     full_lines = full.splitlines()

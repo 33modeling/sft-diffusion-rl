@@ -1326,15 +1326,59 @@ def speed_lines(model, running, width):
 
 
 
+EXP_RE = re.compile(r"^(?:(v03|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
+
+
+def _exp_step(tid):
+    m = EXP_RE.match(tid)
+    rest = tid[m.end():]
+    is_sft = tid[len(m.group(1) or "") + (1 if m.group(1) else 0):].startswith("sft/")
+    if rest.startswith("/track"):
+        return "curve"
+    if rest.startswith("/eval"):
+        return "SFT eval" if is_sft else "RL eval"
+    return "SFT" if is_sft else "RL"
+
+
+def experiments(recs):
+    """One experiment = one student model x task x SFT data source x seed: SFT, its evaluation, GRPO (RL), its
+    evaluation and the held-out curve (main study), or one long RL run with its evaluation (v0.3). Every other task
+    (data checks, generator fine-tunes, pilot, generation shards, judging, selection, fits) is shared preparation."""
+    exps, prep = {}, []
+    for r in recs:
+        m = EXP_RE.match(r["id"])
+        if not m:
+            prep.append(r)
+            continue
+        study = _study(r["block"])
+        exps.setdefault((study, m.group(2), m.group(3), m.group(4), m.group(5)), []).append(r)
+    rows = []
+    for key, rs in exps.items():
+        states = {r["state"] for r in rs}
+        open_ = [r for r in rs if r["state"] != "done"]
+        if not open_:
+            state = "done"
+        elif "person" in states:
+            state = "failed"
+        elif "running" in states or "retrying" in states:
+            state = "running"
+        else:
+            state = "waiting"
+        step = min((_exp_step(r["id"]) for r in open_), key=lambda st: STEP_ORDER.index(st)) if open_ else ""
+        rows.append({"study": key[0], "model": key[1], "task": key[2], "source": key[3], "seed": key[4],
+                     "state": state, "step": step, "tasks": rs})
+    return rows, prep
+
+
 def compact(model, *, root=None, width=None):
-    """Default screen: one counts line, what the total is made of, live nodes only (what each runs), every block with
-    done/total and what it is, STOPPED tasks. Dead nodes and health checks are only in status --full."""
+    """Default screen in experiments (not tasks): how many experiments, done / running / waiting / failed, which ones
+    are open and at which step, live nodes only, preparation progress, speed/stuck check, STOPPED tasks."""
     import shutil
     from collections import Counter
     width = width or max(80, min(shutil.get_terminal_size((120, 40)).columns, 170))
     now = model["now"]
     recs = model["records"]
-    n = Counter(r["state"] for r in recs)
     live = [w for w in model["workers"] if w["state"] in ("running", "busy", "starting", "idle")]
     hosts = {}
     for w in live:
@@ -1344,18 +1388,31 @@ def compact(model, *, root=None, width=None):
     running = [r for r in recs if r["state"] == "running"]
     for r in running:
         hosts.setdefault(r["host"], {"gpus": r.get("gpus", 1), "states": {"running"}})
-    left = len(recs) - n["done"]
-    study = Counter(_study(r["block"]) for r in recs)
+    exps, prep = experiments(recs)
+    n = Counter(e["state"] for e in exps)
+    by_study = Counter(e["study"] for e in exps)
+    left = len(exps) - n["done"]
     out = [f"sft-diffusion-rl status | code {code_version(root or Path(__file__).resolve().parents[2])} | {kst(now)} KST",
-           f"NODES {len(hosts)} live | RUN {n['running']} READY {n['ready']} WAIT {n['waiting']} "
-           f"RETRY {n['retrying']} DONE {n['done']} FAIL {n['person']}",
-           f"TOTAL {len(recs)} tasks = " + " + ".join(f"{k} {v}" for k, v in study.items())]
+           f"EXPERIMENTS {len(exps)} = " + " + ".join(f"{k} {v}" for k, v in by_study.items()),
+           "  (one experiment = one student model x task x SFT data source x seed: SFT, then RL, then evaluation)",
+           f"DONE {n['done']} | RUNNING {n['running']} | WAITING {n['waiting']} | FAILED {n['failed']} | "
+           f"LEFT {left}/{len(exps)}"]
     e = model.get("eta")
-    if left == 0:
-        out.append(f"ALL DONE {n['done']}/{len(recs)}")
+    if recs and all(r["state"] == "done" for r in recs):
+        out.append("ALL DONE")
     else:
         when = range_text(e["low"], e["high"], now)[1].replace("\u2013", "-") if e else "unknown (no live node working)"
-        out.append(f"LEFT {left}/{len(recs)} tasks | ETA {when}")
+        out.append(f"ETA {when}")
+    pdone = sum(r["state"] == "done" for r in prep)
+    if prep:
+        pc = Counter()
+        for r in prep:
+            pc[(BLOCK_LABEL.get(r["block"], r["block"]))] += 1
+        pd = Counter(BLOCK_LABEL.get(r["block"], r["block"]) for r in prep if r["state"] == "done")
+        out.append(f"PREPARATION (shared, needed before the experiments): {pdone}/{len(prep)} pieces done")
+        for k, v in pc.items():
+            if pd[k] < v:
+                out.append(f"  {k[:28]:<30}{pd[k]:>6}/{v:<6} pieces done")
     out.append("")
     if hosts:
         out.append(f"{'node':<22}{'gpus':<6}{'state':<7}running")
@@ -1367,21 +1424,20 @@ def compact(model, *, root=None, width=None):
     else:
         out.append("no live node (start: bash scripts/run.sh)")
     out.append("")
-    counts = stage_counts(model)
-    order = [b for b, _, _ in BLOCKS] + sorted(b for b in counts if b not in BLOCK_LABEL)
-    out.append(f"{'step':<18}{'done/total':>11}{'left':>6}{'run':>5}{'wait':>6}{'fail':>6}  what")
+    out.append(f"{'experiments':<34}{'done/total':>11}{'run':>5}{'wait':>6}{'fail':>6}  open ones are at")
+    groups = {}
+    for x in exps:
+        groups.setdefault((x["study"], x["model"], x["task"]), []).append(x)
     cur = None
-    for b in order:
-        c = counts.get(b)
-        if not c or not c["total"]:
-            continue
-        if _study(b) != cur:
-            cur = _study(b)
-            out.append(f"-- {cur}")
-        mark = "  done" if c["done"] == c["total"] else ""
-        out.append(clip(f"{BLOCK_LABEL.get(b, b)[:17]:<18}{str(c['done']) + '/' + str(c['total']):>11}"
-                        f"{c['total'] - c['done']:>6}{c['running']:>5}{c['waiting'] + c['ready']:>6}"
-                        f"{c['person'] + c['retrying']:>6}  {BLOCK_WHAT.get(b, '')}{mark}", width))
+    for (study, mdl, tn), xs in sorted(groups.items(), key=lambda kv: (kv[0][0] != "main study", kv[0])):
+        if study != cur:
+            cur = study
+            out.append(f"-- {study}")
+        c = Counter(x["state"] for x in xs)
+        at = Counter(x["step"] for x in xs if x["state"] != "done")
+        where = ", ".join(f"{k} {v}" for k, v in at.most_common()) if at else "all done"
+        out.append(clip(f"{(mdl + ' ' + tn)[:33]:<34}{str(c['done']) + '/' + str(len(xs)):>11}{c['running']:>5}"
+                        f"{c['waiting']:>6}{c['failed']:>6}  {where}", width))
     out += [""] + speed_lines(model, running, width)
     stopped = [r for r in recs if r["state"] == "person"]
     if stopped:
@@ -1392,6 +1448,7 @@ def compact(model, *, root=None, width=None):
             out.append(f"  ... {len(stopped) - 10} more (status --full)")
     if (Path(model["runs"]) / "STOP").exists():
         out += ["", "STOP REQUESTED: workers stop after their current task"]
+    out.append("(task-level table: bash scripts/run.sh status --full)")
     return "\n".join(out) + "\n"
 
 

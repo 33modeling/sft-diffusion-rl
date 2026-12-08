@@ -130,4 +130,4 @@ def test_students_and_report(finished):
     from sdrl.grid import format_status, status
     from sdrl.lease import Leases
     screen = format_status(status(ctx, Leases(ctx.runs)), gpus=[], host="here", width=140)
-    assert "PD students" in screen and "screen counts disagree" not in screen
+    assert "-- planned diffusion" in screen and "screen counts disagree" not in screen
