@@ -31,22 +31,24 @@ def test_compact_status(tmp_path):
                {"host": "dead9", "state": "gone", "age": 9000, "gpus": 4}]
     model = {"now": now, "runs": tmp_path, "records": recs, "workers": workers, "measured": [],
              "eta": {"low": 3600., "high": 7200.}}
+    model["eta"].update(low_ends={}, high_ends={})
     text = st.compact(model, root=tmp_path, width=150)
     print(text)
-    text.encode("ascii")
     lines = text.splitlines()
-    assert lines[1] == "EXPERIMENTS 5 = main study 4 + v0.3 1"
-    assert lines[3] == "DONE 1 | RUNNING 1 | WAITING 2 | FAILED 1 | LEFT 4/5"
-    assert "PREPARATION (shared, needed before the experiments): 6/9 pieces done" in lines
-    assert any(l.split() == ["generation", "6/8", "pieces", "done"] for l in lines)
+    assert lines[0].startswith("sft-diffusion-rl status · code ")
+    assert lines[1] == "counts: one = one experiment run"
+    assert lines[2] == "preparation (shared tasks, not experiments): 6 of 9 done"
+    assert lines[-2] == "┃ LEFT 4 of 5   RUNNING 1   DONE 1   FAILED 1   WAITING 2"
+    assert lines[-1].endswith("· 1 node, 4 GPUs working")
+    assert " nodes 1 working · 1 idle (n02)" in lines
+    assert "   n01   3 tasks running: 2 preparation (generation), 1 qwen2.5-1.5b math (RL)" in lines
     assert "dead9" not in text
-    assert any(l.startswith("n01") and "generation x2" in l and "GRPO x1" in l for l in lines)
-    row = next(l for l in lines if l.startswith("qwen2.5-1.5b math") and "RL" in l)
-    assert row.split()[2:6] == ["1/2", "1", "0", "0"] and row.endswith("RL 1")
-    olmo = next(l for l in lines if l.startswith("olmo-2-0425-1b gsm8k"))
-    assert olmo.split()[2:6] == ["0/2", "0", "1", "1"] and olmo.endswith("SFT 2")
-    assert "-- main study" in lines and "-- v0.3" in lines
-    assert any("CUDA out of memory" in l for l in lines)
+    head = next(i for i, l in enumerate(lines) if l.startswith(" experiments "))
+    assert lines[head + 1].split()[:6] == ["olmo-2-0425-1b", "gsm8k", "0/2", "0", "2", "1"]
+    assert lines[head + 2].split()[:6] == ["qwen2.5-1.5b", "math", "1/2", "1", "1", "0"]
+    assert lines[head + 3].split()[:7] == ["v0.3", "qwen2.5-1.5b", "math", "0/1", "0", "1", "0"]
+    assert lines[head + 4].split()[:5] == ["total", "1/5", "1", "4", "1"]
+    assert "   sft/olmo-2-0425-1b/gsm8k/B/s22 · n02 · STOPPED · CUDA out of memory" in lines
 
 
 def test_compact_status_shows_speed_and_stuck(tmp_path):
@@ -58,7 +60,7 @@ def test_compact_status_shows_speed_and_stuck(tmp_path):
     model = {"now": now, "runs": tmp_path, "records": recs, "measured": [], "eta": None,
              "workers": [{"host": "n01", "state": "running", "age": 5, "gpus": 4}],
              "speed": {"generate-diffusion": (3.4, 4.0, 120), "sft": (0.9, 1.1, 10), "grpo": None}}
-    text = st.compact(model, root=tmp_path, width=160)
+    text = "\n".join(st.speed_lines(model, recs, 160))   # on status --full
     print(text)
     text.encode("ascii")
     assert "SPEED measured/planned (finished tasks): generate-diffusion x3.4 (n 120)  sft x0.9 (n 10)" in text
@@ -66,4 +68,5 @@ def test_compact_status_shows_speed_and_stuck(tmp_path):
     assert "SLOW 1 of 3 running" in text and "generate/b @n01 ran" in text
     assert "PROBLEM: 1 running tasks show no progress" in text
     model["records"] = recs[:2]
-    assert "NO FAULT FOUND: generate-diffusion runs 3.4x slower than planned" in st.compact(model, root=tmp_path)
+    assert "NO FAULT FOUND: generate-diffusion runs 3.4x slower than planned" in "\n".join(
+        st.speed_lines(model, recs[:2], 160))

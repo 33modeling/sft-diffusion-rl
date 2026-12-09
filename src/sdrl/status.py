@@ -1371,85 +1371,62 @@ def experiments(recs):
     return rows, prep
 
 
+UNIT = "one experiment run"
+
+
 def compact(model, *, root=None, width=None):
-    """Default screen in experiments (not tasks): how many experiments, done / running / waiting / failed, which ones
-    are open and at which step, live nodes only, preparation progress, speed/stuck check, STOPPED tasks."""
-    import shutil
-    from collections import Counter
-    width = width or max(80, min(shutil.get_terminal_size((120, 40)).columns, 170))
+    """Default screen: the common layout of all three repos (status_box.screen, same as switch and opd), counted in
+    experiments. Title, unit, preparation (while open), needs attention, nodes and what each one runs, experiments
+    per student model and task, LEFT/RUNNING/DONE/FAILED/WAITING box last."""
+    from . import status_box as sb
     now = model["now"]
     recs = model["records"]
-    live = [w for w in model["workers"] if w["state"] in ("running", "busy", "starting", "idle")]
-    hosts = {}
-    for w in live:
-        h = hosts.setdefault(w["host"], {"gpus": 0, "states": set()})
-        h["gpus"] += w["gpus"]
-        h["states"].add(w["state"])
-    running = [r for r in recs if r["state"] == "running"]
-    for r in running:
-        hosts.setdefault(r["host"], {"gpus": r.get("gpus", 1), "states": {"running"}})
     exps, prep = experiments(recs)
-    n = Counter(e["state"] for e in exps)
-    by_study = Counter(e["study"] for e in exps)
-    left = len(exps) - n["done"]
-    out = [f"sft-diffusion-rl status | code {code_version(root or Path(__file__).resolve().parents[2])} | {kst(now)} KST",
-           f"EXPERIMENTS {len(exps)} = " + " + ".join(f"{k} {v}" for k, v in by_study.items()),
-           "  (one experiment = one student model x task x SFT data source x seed: SFT, then RL, then evaluation)",
-           f"DONE {n['done']} | RUNNING {n['running']} | WAITING {n['waiting']} | FAILED {n['failed']} | "
-           f"LEFT {left}/{len(exps)}"]
-    e = model.get("eta")
-    if recs and all(r["state"] == "done" for r in recs):
-        out.append("ALL DONE")
-    else:
-        when = range_text(e["low"], e["high"], now)[1].replace("\u2013", "-") if e else "unknown (no live node working)"
-        out.append(f"ETA {when}")
-    pdone = sum(r["state"] == "done" for r in prep)
-    if prep:
-        pc = Counter()
-        for r in prep:
-            pc[(BLOCK_LABEL.get(r["block"], r["block"]))] += 1
-        pd = Counter(BLOCK_LABEL.get(r["block"], r["block"]) for r in prep if r["state"] == "done")
-        out.append(f"PREPARATION (shared, needed before the experiments): {pdone}/{len(prep)} pieces done")
-        for k, v in pc.items():
-            if pd[k] < v:
-                out.append(f"  {k[:28]:<30}{pd[k]:>6}/{v:<6} pieces done")
-    out.append("")
-    if hosts:
-        out.append(f"{'node':<22}{'gpus':<6}{'state':<7}running")
-        for host in sorted(hosts, key=natural):
-            mine = Counter(BLOCK_LABEL.get(r["block"], r["block"]) for r in running if r["host"] == host)
-            state = "RUN" if mine else ("IDLE" if "idle" in hosts[host]["states"] else "START")
-            what = ", ".join(f"{k} x{v}" for k, v in sorted(mine.items())) or "-"
-            out.append(clip(f"{host:<22}{hosts[host]['gpus']:<6}{state:<7}{what}", width))
-    else:
-        out.append("no live node (start: bash scripts/run.sh)")
-    out.append("")
-    out.append(f"{'experiments':<34}{'done/total':>11}{'run':>5}{'wait':>6}{'fail':>6}  open ones are at")
     groups = {}
     for x in exps:
-        groups.setdefault((x["study"], x["model"], x["task"]), []).append(x)
-    cur = None
-    for (study, mdl, tn), xs in sorted(groups.items(), key=lambda kv: (kv[0][0] != "main study", kv[0])):
-        if study != cur:
-            cur = study
-            out.append(f"-- {study}")
-        c = Counter(x["state"] for x in xs)
-        at = Counter(x["step"] for x in xs if x["state"] != "done")
-        where = ", ".join(f"{k} {v}" for k, v in at.most_common()) if at else "all done"
-        out.append(clip(f"{(mdl + ' ' + tn)[:33]:<34}{str(c['done']) + '/' + str(len(xs)):>11}{c['running']:>5}"
-                        f"{c['waiting']:>6}{c['failed']:>6}  {where}", width))
-    out += [""] + speed_lines(model, running, width)
-    stopped = [r for r in recs if r["state"] == "person"]
-    if stopped:
-        out += ["", f"STOPPED {len(stopped)} (fix, then bash scripts/run.sh: it retries them)"]
-        for r in stopped[:10]:
-            out.append(clip(f"  {r['id']} @{r.get('host') or '?'}: {last_error(r)}", width))
-        if len(stopped) > 10:
-            out.append(f"  ... {len(stopped) - 10} more (status --full)")
+        name = ("v0.3 " if x["study"] == "v0.3" else "PD " if x["study"] == "planned diffusion" else "") + \
+            f"{x['model']} {x['task']}"
+        groups.setdefault((x["study"] != "main study", x["study"], name), []).append(x)
+    rows = []
+    for (_, _, name), xs in sorted(groups.items()):
+        open_ids = [r["id"] for x in xs for r in x["tasks"] if r["state"] != "done"]
+        rng = finish_range(model, open_ids) if open_ids else None
+        rows.append(dict(name=name, total=len(xs), done=sum(x["state"] == "done" for x in xs),
+                         running=sum(x["state"] == "running" for x in xs),
+                         failed=sum(x["state"] == "failed" for x in xs),
+                         lo=rng[0] if rng else None, hi=rng[1] if rng else None))
+    box = sb.counts(len(exps), sum(x["state"] == "done" for x in exps), sum(x["state"] == "running" for x in exps),
+                    sum(x["state"] == "failed" for x in exps))
+    e = model.get("eta")
+    lo, hi = (e["low"], e["high"]) if e and box["left"] else (None, None)
+    owner = {r["id"]: x for x in exps for r in x["tasks"]}
+    running = [r for r in recs if r["state"] == "running"]
+    holding = []
+    for r in running:
+        x = owner.get(r["id"])
+        if x:
+            holding.append((r.get("host"), f"{x['model']} {x['task']}", _exp_step(r['id'])))
+        else:
+            holding.append((r.get("host"), "preparation", BLOCK_LABEL.get(r["block"], r["block"])))
+    live = [w for w in model["workers"] if w["state"] in ("running", "busy", "starting", "idle")]
+    working = {r.get("host") for r in running}
+    idle = {w["host"] for w in live} - working
+    silent = {r.get("host") for r in running if (r.get("quiet") or 0) > QUIET_SECONDS or r.get("silent")}
+    attention = [(r["id"], r.get("host"), "STOPPED", last_error(r)) for r in recs if r["state"] == "person"]
+    attention += [(r["id"], r.get("host"), "restarts by itself", last_error(r)) for r in recs if r["state"] == "retrying"]
+    attention += [(r["id"], r.get("host"), "hung", f"no progress > {QUIET_SECONDS // 60} min")
+                  for r in running if (r.get("quiet") or 0) > QUIET_SECONDS]
+    pdone = sum(r["state"] == "done" for r in prep)
+    notes = [f"preparation (shared tasks, not experiments): {pdone:,} of {len(prep):,} done"] if pdone < len(prep) else []
     if (Path(model["runs"]) / "STOP").exists():
-        out += ["", "STOP REQUESTED: workers stop after their current task"]
-    out.append("(task-level table: bash scripts/run.sh status --full)")
-    return "\n".join(out) + "\n"
+        notes.append("STOP REQUESTED: workers stop after their current task")
+    last = max((m["t"] for m in model.get("measured") or [] if m.get("t")), default=None)
+    lines = sb.screen("sft-diffusion-rl", code_version(root or Path(__file__).resolve().parents[2]), now, rows, box,
+                      lo=lo, hi=hi, gpus=sum(w["gpus"] for w in live if w["host"] in working) or None,
+                      start="bash scripts/run.sh on every node", report="bash scripts/run.sh report",
+                      last_done=last, color=COLOR, unit=UNIT, notes=notes, attention=attention,
+                      working=working, idle=idle, silent=silent, holding=holding)
+    return "\n".join(lines) + "\n"
 
 
 def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=None, ctx=None, full=False):
@@ -1570,6 +1547,7 @@ def render(model, *, width=None, gpus=None, host=None, all_nodes=False, root=Non
     recent = recent_lines(model, width)
     if recent:
         out += [""] + recent
+    out += [""] + speed_lines(model, [r for r in records if r["state"] == "running"], width)
     out += ["", paint(f" results: {REPORT_COMMAND}", "dim")]
 
     if broken:

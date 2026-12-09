@@ -373,6 +373,6 @@ def test_status_shows_pd_stages(ctx):
     write(ctx, "pilot/final", {"final": {"negative": True}})
     c = fresh(ctx)
     screen = format_status(status(c, Leases(c.runs)), gpus=[], host="here", width=140)
-    assert "PD annotate+SFT" in screen and "-- planned diffusion" in screen and "screen counts disagree" not in screen
+    assert any(l.startswith(" PD ") for l in screen.splitlines()) and "screen counts disagree" not in screen and "does not add up" not in screen
     lines = screen.rstrip("\n").splitlines()
-    assert "-- planned diffusion" in lines and lines[1].startswith("EXPERIMENTS ")
+    assert lines[1] == "counts: one = one experiment run"

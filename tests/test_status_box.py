@@ -88,16 +88,16 @@ def test_box_on_real_queue_screen(tmp_path):
     finally:
         grid.execute = orig
     lines = screen.splitlines()
-    assert re.match(r"sft-diffusion-rl status \| code \S+ \| \d\d-\d\d \d\d:\d\d KST$", lines[0])
-    m = re.match(r"EXPERIMENTS (\d+) = main study (\d+) \+ v0.3 (\d+)$", lines[1])
-    assert m, lines[:4]
-    assert int(m.group(1)) == int(m.group(2)) + int(m.group(3)) > 0
-    m = re.match(r"DONE (\d+) \| RUNNING (\d+) \| WAITING (\d+) \| FAILED (\d+) \| LEFT (\d+)/(\d+)$", lines[3])
-    assert m, lines[:5]
-    done, running, waiting, failed, left, total = (int(x) for x in m.groups())
-    assert done + running + waiting + failed == total == int(lines[1].split()[1]) and left == total - done
-    assert lines[5].startswith("PREPARATION (shared, needed before the experiments): 5/")
-    assert "no live node" in screen and "this node" not in screen and " health" not in screen
+    assert re.match(r"sft-diffusion-rl status · code \S+ · \d{4}-\d\d-\d\d \d\d:\d\d KST$", lines[0]), lines[0]
+    assert lines[1] == "counts: one = one experiment run"
+    assert lines[2].startswith("preparation (shared tasks, not experiments): 5 of ")
+    m = re.match(r"┃ LEFT (\d+) of (\d+)   RUNNING (\d+)   DONE (\d+)   FAILED (\d+)   WAITING (\d+)$", lines[-2])
+    assert m, lines[-2]
+    left, total, running, done, failed, waiting = (int(x) for x in m.groups())
+    assert left == total - done == running + failed + waiting
+    assert any("STOPPED" in l for l in lines)   # the failed task is listed under needs attention
+    assert "no node is working" in lines[-1]
+    assert "this node" not in screen and " health" not in screen
     # --full: every detail section between the title and the same bottom block, box still the last two lines
     full_lines = full.splitlines()
     assert "this node" in full and " health" in full and "results: bash scripts/run.sh report" in full
