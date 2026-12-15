@@ -232,6 +232,11 @@ def analyze(ctx):
     from . import v03, v04
     out["v03"] = v03.analysis(ctx, values, alpha)
     out["v04"] = v04.analysis(ctx, values, alpha)
+    from . import postreg   # added after registration: reads stored judgments only, decides nothing
+    try:
+        out["postreg"] = postreg.analysis(ctx)
+    except Exception as e:   # never breaks the report
+        out["postreg"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     return out
 
 
@@ -687,6 +692,8 @@ def report_text(result):
     from . import v03, v04
     lines += v04.text(result.get("v04"))
     lines += v03.text(result.get("v03"))
+    from . import postreg
+    lines += postreg.text(result.get("postreg") if not (result.get("postreg") or {}).get("error") else None)
     lines.append("\n== generators")
     for k, v in result["generators"].items():
         lines.append(f"  {k}: {json.dumps(v, default=str)[:1500]}")

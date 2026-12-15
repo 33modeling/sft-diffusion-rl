@@ -302,3 +302,28 @@ def test_v04_frontier_and_rl(finished):
     for part in ("sft-diffusion-v0.4", "H9 test half", "dream-early-f0.25-t1.5", "H10a pass@1 GRPO B_X-S_X",
                  "early f0.25-t1.5"):
         assert part in text, part
+
+
+def test_on_a_finished_tiny_run_every_judge_task_has_its_share(finished):
+    """End to end (postreg.py, added after registration): every stored pair is found again, for pilot settings,
+    evaluations and tracking snapshots, and the report prints the section."""
+    from sdrl.analysis import report_text, write_analysis
+    ctx, *_ = finished
+
+    def tree(root):
+        import hashlib
+        return {str(q.relative_to(root)): hashlib.sha256(q.read_bytes()).hexdigest()
+                for q in sorted(root.rglob("*")) if q.is_file()}
+    before = {k: v for k, v in tree(ctx.runs / "sdrl").items()}
+    _, result = write_analysis(ctx)
+    assert {k: v for k, v in tree(ctx.runs / "sdrl").items()} == before      # nothing under runs/sdrl changed
+    p = result["postreg"]
+    ds = p["different_share"]
+    assert not ds["errors"] and ds["settings"] and ds["runs"]["primary"]["sft"]["B"] and ds["tracking"]
+    assert all(v["missing_pairs"] == 0 for v in ds["settings"].values())
+    assert all(s["missing_pairs"] == 0 for ph in ds["runs"]["primary"].values() for c in ph.values() for s in c.values())
+    assert all(v["missing_pairs"] == 0 for sets in ds["tracking"].values() for v in sets.values())
+    shares = [v["different_share"] for v in ds["settings"].values() if v["different_share"] is not None]
+    assert all(0.0 <= s <= 1.0 for s in shares)
+    assert "error" not in (p["split_half"] or {})
+    assert "== post-registration analyses" in report_text(result)
