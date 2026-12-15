@@ -1379,6 +1379,75 @@ def experiments(recs):
 UNIT = "one experiment run"
 
 
+def chain_lines(model, prep):
+    """One line per unfinished preparation stage, in queue order: done of total, running, can start, waiting,
+    STOPPED, and for a stage where nothing runs or can start, the stage it waits for (or the error that stopped it).
+    The screen showed only 'N of M done' before, which hid where the chain stood and why nothing moved."""
+    label = {b: name for b, name, _ in BLOCKS}
+    by = {}
+    for r in prep:
+        by.setdefault(r["block"], []).append(r)
+    order = [b for b, _, _ in BLOCKS if b in by] + sorted(b for b in by if b not in label)
+    out = []
+    for b in order:
+        rs = by[b]
+        n = {s: sum(r["state"] == s for r in rs) for s in STATES}
+        if n["done"] == len(rs):
+            continue
+        text = f"  {label.get(b, BLOCK_LABEL.get(b, b)):<16} {n['done']:,} of {len(rs):,} done"
+        text += "".join(f" · {n[s]:,} {w}" for s, w in STATE_WORDS if n[s])
+        if not n["running"] and not n["ready"] and not n["retrying"]:
+            if n["person"]:
+                first = next(r for r in rs if r["state"] == "person")
+                text += f" · error: {last_error(first)[:90]}"
+            else:
+                waits = {}
+                index = model.get("index") or {r["id"]: r for r in model["records"]}
+                for r in rs:
+                    if r["state"] == "waiting":
+                        x = next((index[d] for d in r.get("deps") or () if d in index and index[d]["state"] != "done"),
+                                 None)
+                        if x is not None:
+                            k = label.get(x["block"], BLOCK_LABEL.get(x["block"], x["block"]))
+                            waits[k] = waits.get(k, 0) + 1
+                if waits:
+                    text += " · waits for " + ", ".join(sorted(waits, key=lambda k: -waits[k])[:2])
+        out.append(text)
+    return out
+
+
+def idle_lines(model, idle, running):
+    """Why live nodes hold no task, in the workers' own words (their last recorded reason), and what could start.
+    Printed when a node is idle or nothing runs."""
+    workers = [w for w in model["workers"] if w["state"] in ("idle", "busy", "starting") and w["host"] in idle]
+    if not workers and running:
+        return []
+    out = []
+    if workers:
+        why = {}
+        for w in workers:
+            k = str(w.get("reason") or ("starting" if w["state"] == "starting" else "no reason recorded yet"))
+            why.setdefault(k, set()).add(w["host"])
+        for k, hosts in sorted(why.items(), key=lambda kv: -len(kv[1]))[:3]:
+            out.append(f"idle ({len(hosts)} node{'s' if len(hosts) != 1 else ''}): {k[:150]}")
+    elif not running:
+        out.append("no node is working and no live node is idle: start bash scripts/run.sh on a node")
+    ready = [r for r in model["records"] if r["state"] == "ready"]
+    stopped = [r for r in model["records"] if r["state"] == "person"]
+    if ready and (workers or not running):
+        kinds = {}
+        for r in ready:
+            k = BLOCK_LABEL.get(r["block"], r["block"])
+            kinds[k] = kinds.get(k, 0) + 1
+        out.append(f"  {len(ready):,} tasks can start now: "
+                   + ", ".join(f"{n:,} {k}" for k, n in sorted(kinds.items(), key=lambda kv: -kv[1])[:4]))
+    if stopped:
+        blocked = sum(1 for r in model["records"] if r["state"] == "waiting")
+        out.append(f"  {len(stopped):,} tasks STOPPED after failures ({blocked:,} tasks wait behind unfinished steps); "
+                   "starting bash scripts/run.sh again on a node clears the failure records and retries them")
+    return out
+
+
 def compact(model, *, root=None, width=None):
     """Default screen: the common layout of all three repos (status_box.screen, same as switch and opd), counted in
     experiments. Title, unit, preparation (while open), needs attention, nodes and what each one runs, experiments
@@ -1427,6 +1496,9 @@ def compact(model, *, root=None, width=None):
     box["prep"] = prun
     notes = [f"preparation (shared tasks, not experiments): {pdone:,} of {len(prep):,} done, {prun:,} running"] \
         if pdone < len(prep) else []
+    if pdone < len(prep):
+        notes += chain_lines(model, prep)
+    notes += idle_lines(model, idle, running)
     if (Path(model["runs"]) / "STOP").exists():
         notes.append("STOP REQUESTED: workers stop after their current task")
     last = max((m["t"] for m in model.get("measured") or [] if m.get("t")), default=None)

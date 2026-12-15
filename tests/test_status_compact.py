@@ -90,3 +90,33 @@ def test_compact_status_shows_speed_and_stuck(tmp_path):
     model["records"] = recs[:2]
     assert "NO FAULT FOUND: generate-diffusion runs 3.4x slower than planned" in "\n".join(
         st.speed_lines(model, recs[:2], 160))
+
+
+def test_compact_status_says_where_the_preparation_chain_stands_and_why_nodes_are_idle(tmp_path):
+    """12-15: every node was idle with 'RUNNING 0' and the screen gave no reason. Each open preparation stage has a
+    line (done, running, can start, waiting, STOPPED with its error, or the stage it waits for), and idle nodes show
+    the reason their workers recorded."""
+    def rec(tid, block, state, deps=(), host=None, why=None):
+        return {"id": tid, "block": block, "state": state, "host": host, "why": why, "gpus": 1, "deps": list(deps)}
+    shards = [f"pilot/gen/dream-a/shard{i:02d}" for i in range(4)]
+    recs = [rec(shards[0], "pilot", "done"), rec(shards[1], "pilot", "done"), rec(shards[2], "pilot", "done"),
+            rec(shards[3], "pilot", "person", host="n01",
+                why="failed 2 times, no more automatic retries · last error: TypeError: sequence item 3"),
+            rec("pilot/judge/dream-a", "pilot", "waiting", shards),
+            rec("pilot/final", "pilot", "waiting", ["pilot/judge/dream-a"]),
+            rec("gen/diffusion/math/g1/shard000", "generate", "waiting", ["pilot/final"]),
+            rec("select/math", "select", "waiting", ["gen/diffusion/math/g1/shard000"])]
+    e = "qwen2.5-1.5b/math/B/s11"
+    recs += [rec(f"sft/{e}", "sft", "waiting", ["select/math"]), rec(f"grpo/{e}", "grpo", "waiting", [f"sft/{e}"])]
+    reason = "waiting for work: 5 wait for an earlier step, 1 STOPPED after failures"
+    model = {"now": time.time(), "runs": tmp_path, "records": recs, "measured": [], "eta": None,
+             "workers": [{"host": "n01", "state": "idle", "age": 5, "gpus": 4, "reason": reason},
+                         {"host": "n02", "state": "idle", "age": 5, "gpus": 4, "reason": reason}]}
+    text = st.compact(model, root=tmp_path, width=150)
+    print(text)
+    lines = text.splitlines()
+    assert "  generator pilot  3 of 6 done · 2 waiting · 1 STOPPED · error: TypeError: sequence item 3" in lines
+    assert "  generation       0 of 1 done · 1 waiting · waits for generator pilot" in lines
+    assert "  selection        0 of 1 done · 1 waiting · waits for generation" in lines
+    assert f"idle (2 nodes): {reason}" in lines
+    assert any(l.startswith("  1 tasks STOPPED after failures (") for l in lines)
