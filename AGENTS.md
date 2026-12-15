@@ -1,0 +1,214 @@
+# AGENTS.md: operator guide for sft-diffusion-rl
+
+You operate this experiment from this checkout on one H100 node: read the `status` screen, say what runs, what is left
+and what failed, restart only what section 5 allows, and report to the human. If this guide and a repo file disagree,
+the file is right and you tell the human.
+
+## 1. What this experiment is
+
+**Question.** SFT (supervised fine-tuning: training on written solutions) on one reference solution per problem pushes
+a model toward one solution path, and RL (reinforcement learning; here the algorithm GRPO) can only reinforce what the
+model already samples. Does adding verified, mutually different solutions from a diffusion language model to the SFT
+data raise accuracy after the same GRPO budget, more than repeating the references and more than solutions from an AR
+(autoregressive, left-to-right) generator made comparably diverse?
+
+**Models.** Generators write the extra solutions: `Dream-org/Dream-v0-Instruct-7B` (diffusion, "Dream") and
+`Qwen/Qwen2.5-7B-Instruct` (AR). The judge `Qwen/Qwen3-14B` decides whether two correct solutions use one approach.
+
+**Conditions** (arms; the letter is in every run id; every condition gets the same GRPO afterwards):
+
+| Letter | SFT data of the student |
+|---|---|
+| A | reference solutions only |
+| B | references + k = 4 selected Dream solutions per intersection problem |
+| C | references + 4 AR solutions (temperature 1.0) on the same problems |
+| Cp | written C′ in documents: references + 4 solutions of AR′, the most diverse AR setting chosen by the pilot |
+| D | references repeated until B's number of updates and tokens |
+| E | references only, trained with the GEM loss (a diversity-keeping SFT loss) for B's number of updates |
+
+**Studies** (each trains one small student model; dataset `math` = MATH levels 1-5, evaluated on MATH-500; `gsm8k` =
+GSM8K). `primary`: Qwen/Qwen2.5-1.5B on math, training seeds 11 22 33 44 55 66 77 88. Replications, seeds 11 22 33 44
+55: `rep-gsm8k` (Qwen/Qwen2.5-1.5B, gsm8k), `rep-qwen3` (Qwen/Qwen3-1.7B-Base, math), `rep-olmo` (allenai/OLMo-2-0425-1B,
+gsm8k; optional: if it cannot be downloaded the queue records that in `runs/sdrl/unavailable/` and drops the study).
+
+**One experiment** = one student x dataset x condition x seed: SFT, its evaluation, GRPO (200 updates), its
+evaluation, the approach judge and the held-out curve every 25 updates. The main study has 138 experiments. Every
+other queue task is shared **preparation**, in this order (names as the screen prints them): `data check` ->
+`generator SFT` (both generators fine-tuned on the references) -> `generator pilot` -> `generation` (16 samples per
+problem from Dream, AR and AR′, in shards) -> `selection` (builds the intersection = problems where all three
+sources gave at least 4 verified, distinct correct solutions, and picks 4 per source there).
+
+**Gate (generator pilot).** 200 MATH problems x 16 samples under 21 Dream and 4 AR settings. Per generator the code
+picks the setting with the most approaches among those with accuracy of at least AR(T=1.0) minus 5 points; the gate
+passes if the Dream choice has more approaches than AR′ (`runs/sdrl/pilot/decision.json`). If it fails, the queue adds
+the Dream pilot once more with answer-conditioned infilling; if that fails too, the main study still runs and the
+outcome is recorded as negative. The code decides; you only read the file.
+
+**Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.4, v0.3):
+- Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
+  Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
+  evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
+- v0.4 (`docs/DESIGN-v0.4.md`; ids `v04/...`; always listed): a pilot of perturbed Dream decoding against AR; an RL
+  stage (conditions `B_X`, `S_X`) follows only if its hypothesis H9 holds (`runs/sdrl/v04/decision.json`).
+- v0.3 (`docs/DESIGN-v0.3.md`; ids `v03/...`; always listed, last): GRPO to 600 updates for A, B, Cp, D of the
+  primary study (32 experiments, screen row `v0.3 ...`), a second judge (`microsoft/phi-4`), a data-fit measure.
+
+**What counts as the result.** Registered in `configs/prereg.json`: one-sided paired t-tests over seeds, alpha 0.05.
+Primary (primary study, Holm adjustment over the pair): H1 B > D and H2 B > Cp on pass@1 after GRPO (pass@1 = mean
+accuracy over the 64 evaluation samples per problem). H3: approach count before GRPO, B > Cp and B > A. H4: pass@k AUC
+(mean of pass@k, k = 1..64) after GRPO, B at least A minus 1 point. Recorded only: B > C, B > E, B > A. Results exist
+only in the report and `runs/analysis/analysis.json`; `status` shows progress only.
+
+## 2. Commands (run from the repository root)
+
+    bash scripts/run.sh                                                    # start this node's workers
+    bash scripts/run.sh status [--full] [--watch [SECONDS]] [--all-nodes]  # the screen of section 3
+    bash scripts/run.sh report                                             # write one text file, print its path
+
+- `bash scripts/run.sh` stays in the foreground until the queue is done or it is interrupted. In order it: removes
+  `runs/STOP`; runs setup if this code version has not been set up; **deletes every failure record** (so STOPPED tasks
+  run again); starts model downloads in the background; starts one worker per GPU of this node, without checking
+  whether workers already run here or a GPU is in use; at the end prints status and writes the report. Interrupting
+  it (Ctrl-C or TERM to this script) stops this node's workers; their tasks resume later from the last checkpoint.
+- `status` only displays. `--full` adds every detail section (`--all-nodes` then also lists gone workers). `--watch`
+  redraws forever and never returns: leave it to humans. "setup has not run yet" as its answer: report that.
+- `report` writes `$WORK/logs/report-<host>-<YYYYmmdd-HHMM>.txt` (full status, analysis, every failure record with
+  the end of its traceback) and rewrites `runs/analysis/analysis.json` and `intermediate.jsonl`.
+- Always go through run.sh: it calls `python -m sdrl ...` with the right config and environment.
+
+## 3. How to read the status screen
+
+Layout of the default screen (drawn by the status code from invented records; hosts and numbers are not real):
+
+    sft-diffusion-rl status · code 98d6049 · 2026-12-15 22:34 KST
+    counts: one = one experiment run
+    preparation (shared tasks, not experiments): 3 of 12 done, 2 running
+      generator pilot  3 of 6 done · 1 restart by themselves · 1 waiting · 1 STOPPED
+      generation       0 of 5 done · 2 running · 2 can start · 1 waiting
+      selection        0 of 1 done · 1 waiting · waits for generation
+    idle (1 node): waiting for work: 5 wait for an earlier step, 1 STOPPED after failures
+
+     needs attention (3 tasks)
+       pilot/gen/dream-a/shard03 · n02 · STOPPED · TypeError: sequence item 3
+       pilot/gen/dream-b/shard00 · n03 · restarts by itself · RuntimeError: x
+       gen/ar/math/g1/shard001 · n01 · hung · no progress > 30 min
+
+     nodes 1 working · 1 idle (n04) · 1 silent >30 min (n01)
+       n01   3 tasks running: 2 preparation (generation), 1 qwen2.5-1.5b math (RL)
+
+     experiments        done/total   running    left  failed   finish (KST)
+     qwen2.5-1.5b math         0/2         1       2       0   unknown
+     total                     0/2         1       2       0   12-15 23:34–12-16 00:34
+
+    ┃ LEFT 2 of 2   RUNNING 1 + 2 preparation tasks   DONE 0   FAILED 0   WAITING 1
+    ┃ finish 12-15 23:34–12-16 00:34 KST (in 1–2 h) · 1 node, 1 GPUs working
+
+- **Title, unit line**: `code` is this checkout's git commit; KST is UTC+9. Table and box count experiments, not tasks.
+- **Preparation lines** (until all preparation is done): the total, then one line per unfinished stage with its
+  queue tasks per state, ending in `error: ...` (that error stopped the stage) or `waits for <stage>`.
+- **`idle (N nodes): <reason>`**: why live workers hold no task: `waiting for work: N wait for an earlier step, N
+  running elsewhere, N STOPPED after failures`; `parked after failures ...` (the worker failed three kinds of task
+  in a row and takes no more for now); `queue complete`. `STOP REQUESTED` = the file `runs/STOP` exists.
+- **needs attention**: `task id · node · kind · last error`; equal errors merge into `N tasks <kind> · error · nodes`.
+  Kinds: `STOPPED`, `restarts by itself`, `hung`. A `✗` line means the screen's own counts disagree.
+- **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
+  with no progress record for 30 min or no lease heartbeat for 5 min. Then one line per working node: its tasks as
+  `preparation (<stage>)` or `<student> <dataset> (<step>)`; steps are SFT, SFT eval, RL, RL eval, curve.
+- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 ` prefixes for follow-ups; finished
+  rows fold into `finished (N stages)`). `finish` stays `unknown` until finished tasks give a measured speed.
+- **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
+  one of their own tasks on a GPU or restarting by itself; `+ N preparation tasks` = shared preparation on GPUs now,
+  so `RUNNING 0 + 64 preparation tasks` early in the run is normal. FAILED = experiments with a STOPPED task. Second
+  line: the finish estimate, or `no node is working · start: ...`, `no task found ...`, or `ALL DONE ...`.
+
+State words of a queue task:
+
+| Word | Meaning | What you do |
+|---|---|---|
+| done | its `COMPLETE.json` exists | nothing |
+| running | a live worker holds its lease | nothing |
+| can start | its inputs are done, no worker took it yet | nothing while nodes work; section 6 if none does |
+| restart by themselves / restarts by itself | failed once (the limit is 2), or its node went silent for 15 min; the next free worker retries it from its last checkpoint | nothing; list it in the report |
+| waiting | an earlier step it depends on is not done | nothing; read the line of the stage it waits for |
+| STOPPED | failed 2 times; no worker takes it, and everything after it waits, until the failure records are cleared | collect the error and report; restart only as R3 |
+| hung | running, no progress record for over 30 min | section 6 |
+
+`--full` (and the status part of the report) ends with a table of one row per stage and a box that count **queue
+tasks**, with FAILED = STOPPED + restarting: keep those numbers apart from the experiment counts above. It adds each
+STOPPED task with its last error, running tasks with progress, per-GPU worker lines and `health` (older code on a
+node, disk free, stuck tasks).
+
+## 4. Where things are
+
+`$WORK` = `/group-volume/<user>/sft-diffusion-rl`; `runs` in the checkout is a link to `$WORK/runs`. Every path below
+is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list them only.
+
+| Path | Content |
+|---|---|
+| `runs/sdrl/<task id>/` | one queue task: `task.json`, `progress.json`, `COMPLETE.json` (the finished marker) and, by kind, `latest.pt` (training checkpoint), `partial.jsonl` (samples so far), `judgments.jsonl` (judge cache), `snapshots/u25.pt ...`, `adapter.pt` |
+| `runs/.failures/<key>.json` | per failed task: `task`, `count`, `worker`, `time`, `error` (end of the traceback); key = `sdrl__` + task id with `/` written as `~` |
+| `runs/.leases/<key>/owner.json`, `runs/.workers/*.json`, `runs/queue-logs/*.jsonl` | who runs a task now (worker = host:gpu:pid, start, last heartbeat); worker heartbeats with state and idle reason; finished tasks with measured hours |
+| `runs/analysis/analysis.json`, `intermediate.jsonl` | the numbers behind the report |
+| `$WORK/logs/queue-<host>-gpu<ids>.log` | worker log; lines `start <id>`, `done  <id> in ...h`, `FAIL  <id> (n/2): <error>`, `WAIT  ...`, `LOST  ...`, `queue idle: ...`, `stopping this worker: ...` |
+| `$WORK/logs/prefetch-<host>.log`, `report-<host>-<time>.txt` | model download log; reports |
+| `configs/main.json`, `h100.json`, `prereg.json` | settings, pinned model commits, the registration (holds the sha256 of both configs and the data) |
+
+## 5. What you may do, and what you must never do
+
+**On your own:**
+1. Run `status`, `status --full`, `status --full --all-nodes` and `report` at any time; read any file.
+2. Start `bash scripts/run.sh` on **this node**, in cases R1-R3 only. If this node's run.sh still runs, interrupt it
+   and wait until it has exited. Then both checks must pass: no worker of this node is alive (this host is on no
+   nodes line and `--full` lists no live worker for it), and `nvidia-smi` shows no process on any GPU of this node
+   (the model server that runs you may hold one; it counts). The command does not return for hours: start it the way
+   the human told you to run long commands, and ask before the first start if you were not told.
+   - R1. Work is left, nothing is STOPPED, and this node has no live worker although it ran workers before
+     (`$WORK/logs/queue-<this host>-gpu*.log` exist, none ending in `stopping this worker`). Tasks resume from
+     their checkpoints.
+   - R2. `status --full` on this node prints `WARNING <task>: no progress record for ... and this node's GPUs are
+     idle (hung? ...)`. Without that WARNING a `hung` task may only be slow: wait and report.
+   - R3. Tasks are STOPPED and the human has told you the cause is fixed. Run `report` first and keep its path,
+     because the start deletes the failure records. If the same error returns after one restart, stop and report.
+3. Leave to the queue: a first failure (retried, on another worker when one is live); a dead node (its tasks are
+   taken over after 15 min); log lines `WAIT` (under 30 GB free disk, or a model download) and `LOST`: not failures.
+
+**Never, whatever the screen says:**
+- Delete, move, rename or edit anything under `$WORK`: task outputs, checkpoints, `.leases`, `.failures`, `.workers`,
+  logs, analysis, model cache. When disk is low, report the free space.
+- Create `COMPLETE.json`, a lease or `runs/STOP` by hand. A task is done only when its own worker wrote the marker.
+- Edit `configs/`, `data/`, `docs/`, `src/`, `scripts/` or `tests/`, or run `git pull`, `git checkout`, `git commit`.
+  Seeds, thresholds, the pilot rule and gate, the selection rule and the analysis are registered; changing one so
+  that a task passes or a result differs is never yours to do. Code fixes come from the human.
+- Set `SDRL_WORK`, `SDRL_ALLOW_ANY_WORK`, `SDRL_PYTHON` or `PAIRS`, set `GPUS` to anything but a list the human gave
+  you, or install or download by hand.
+- Start run.sh while workers of this node are alive or any process holds one of its GPUs, or act on another node.
+  The repo has no command for another node: name the node and ask the human.
+- State a number you did not read from the status screen, the report file or a file under `runs/` in this session.
+  Give its source next to it; a missing value is "not measured"; a test printed as `incomplete` has no outcome yet.
+
+**Stop and report** whenever a failure is not R1, R2 or R3: a STOPPED task before the human confirmed a fix, a worker
+log ending in `stopping this worker`, `no task found`, or anything this guide does not cover.
+
+## 6. When status shows X, do Y
+
+| Status shows | Do |
+|---|---|
+| `RUNNING 0 + N preparation tasks` with nodes working, or `idle (...): waiting for work` with nothing STOPPED | Normal: experiments wait for preparation. Report the preparation lines. |
+| `STOPPED` in a stage line, under needs attention or in an idle reason | Read `runs/.failures/<key>.json` and that node's worker log, run `report`, report to the human. Restart only as R3. |
+| `hung` under needs attention, or a node under `silent` | Run `status --full` on that node. WARNING line with idle GPUs: R2. Otherwise wait, look again later, report it. |
+| `no node is working · start: ...`, work left, nothing STOPPED | R1 on this node. Other nodes: ask the human. |
+| idle reason `parked after failures`, `STOP REQUESTED`, or a `✗` line (`summary does not add up`, `screen counts disagree`) | Report the line as printed, with the failure records if any; change nothing and wait. |
+| `health`: `<node> ... runs code X, this checkout is Y`, or `disk free ...` with "tasks refuse to start below 30 GB" | Report the line; updating code and freeing disk are the human's steps. |
+| a `PD ` row or a `v0.4 ` row appears in the experiments table | A registered trigger fired. Report it with `runs/sdrl/planned/trigger.json` or `runs/sdrl/v04/decision.json`. |
+| `ALL DONE` | Run `report` and give its path. Quote results only from that file. |
+
+## 7. How to report to the human
+
+Short plain text, every number copied from the screen or the file named next to it:
+1. The title line's time and code version; the box line exactly as printed; the preparation total line if shown.
+2. Nodes: working, idle (with the idle reason), silent, and nodes that ran before but are missing now.
+3. Each STOPPED, hung or parked item: task id, node, failure count, the **last line of the error** from
+   `runs/.failures/<key>.json`, and the log path `$WORK/logs/queue-<host>-gpu<ids>.log`.
+4. What you did (case R1, R2 or R3, node, time, the report path saved before a restart, what the next status
+   showed), or that you did nothing; then what you need from the human: a fix, a decision, a start on another node.
+5. Results only when asked, copied from the report file, with its path.
