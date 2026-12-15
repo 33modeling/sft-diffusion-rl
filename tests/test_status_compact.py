@@ -37,7 +37,7 @@ def test_compact_status(tmp_path):
     lines = text.splitlines()
     assert lines[0].startswith("sft-diffusion-rl status · code ")
     assert lines[1] == "counts: one = one experiment run"
-    assert lines[2] == "preparation (shared tasks, not experiments): 6 of 9 done"
+    assert lines[2] == "preparation (shared tasks, not experiments): 6 of 9 done, 2 running"
     assert lines[-2] == "┃ LEFT 4 of 5   RUNNING 1   DONE 1   FAILED 1   WAITING 2"
     assert lines[-1].endswith("· 1 node, 4 GPUs working")
     assert " nodes 1 working · 1 idle (n02)" in lines
@@ -49,6 +49,24 @@ def test_compact_status(tmp_path):
     assert lines[head + 3].split()[:7] == ["v0.3", "qwen2.5-1.5b", "math", "0/1", "0", "1", "0"]
     assert lines[head + 4].split()[:5] == ["total", "1/5", "1", "4", "1"]
     assert "   sft/olmo-2-0425-1b/gsm8k/B/s22 · n02 · STOPPED · CUDA out of memory" in lines
+
+
+def test_compact_status_counts_experiments_waiting_on_running_preparation(tmp_path):
+    """12-15: nodes ran generation and the box said RUNNING 0. An experiment whose unfinished tasks wait (through
+    unfinished tasks) on running preparation counts as RUNNING; one waiting on nothing running does not."""
+    def rec(tid, block, state, deps=(), host=None):
+        return {"id": tid, "block": block, "state": state, "host": host, "why": None, "gpus": 1, "deps": list(deps)}
+    recs = [rec("gen/diffusion/math/g1/shard000", "generate", "running", host="n01"),
+            rec("select/math", "select", "waiting", ["gen/diffusion/math/g1/shard000"]),
+            rec("gen/ar/math/g1/shard000", "generate", "waiting")]
+    for s, dep in (("s11", "select/math"), ("s22", "select/math"), ("s33", "gen/ar/math/g1/shard000")):
+        e = f"qwen2.5-1.5b/math/B/{s}"
+        recs += [rec(f"sft/{e}", "sft", "waiting", [dep]), rec(f"grpo/{e}", "grpo", "waiting", [f"sft/{e}"])]
+    model = {"now": time.time(), "runs": tmp_path, "records": recs, "measured": [], "eta": None,
+             "workers": [{"host": "n01", "state": "running", "age": 5, "gpus": 4}]}
+    lines = st.compact(model, root=tmp_path, width=150).splitlines()
+    assert lines[2] == "preparation (shared tasks, not experiments): 0 of 3 done, 1 running"
+    assert lines[-2] == "┃ LEFT 3 of 3   RUNNING 2   DONE 0   FAILED 0   WAITING 1", lines[-2]
 
 
 def test_compact_status_shows_speed_and_stuck(tmp_path):

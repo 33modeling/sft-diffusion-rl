@@ -36,6 +36,32 @@ def counts(total, done, running, failed):
     return dict(total=total, done=done, running=running, failed=failed, left=left, waiting=left - running - failed)
 
 
+def working_on(owner, records):
+    """Experiments with work on a GPU now: {experiment key} for owner = {task id: experiment key} and records =
+    [{"id", "state", "deps"}]. An experiment counts as RUNNING when one of its own tasks runs, or when a running task
+    is upstream of one of its unfinished tasks through unfinished tasks (shared preparation it waits on: teacher
+    targets, generation, pilot, judging). Without this a screen whose nodes all run preparation said RUNNING 0
+    (12-15). One pass from all running tasks along the reverse dependencies."""
+    state = {r["id"]: r["state"] for r in records}
+    down = {}
+    for r in records:
+        if r["state"] == "done":
+            continue
+        for d in r.get("deps") or ():
+            down.setdefault(d, []).append(r["id"])
+    stack = [r["id"] for r in records if r["state"] == "running"]
+    seen, out = set(stack), set()
+    while stack:
+        i = stack.pop()
+        if i in owner:
+            out.add(owner[i])
+        for j in down.get(i, ()):
+            if j not in seen and state.get(j) != "done":
+                seen.add(j)
+                stack.append(j)
+    return out
+
+
 def add(rows):
     """Sum of stage rows (dicts with total/done/running/failed) as box counts."""
     return counts(*(sum(r[k] for r in rows) for k in ('total', 'done', 'running', 'failed')))

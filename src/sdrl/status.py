@@ -1358,6 +1358,8 @@ def experiments(recs):
             continue
         study = _study(r["block"])
         exps.setdefault((study, m.group(2), m.group(3), m.group(4), m.group(5)), []).append(r)
+    from .status_box import working_on
+    busy = working_on({r["id"]: key for key, rs in exps.items() for r in rs}, recs)
     rows = []
     for key, rs in exps.items():
         states = {r["state"] for r in rs}
@@ -1366,8 +1368,8 @@ def experiments(recs):
             state = "done"
         elif "person" in states:
             state = "failed"
-        elif "running" in states or "retrying" in states:
-            state = "running"
+        elif "running" in states or "retrying" in states or key in busy:
+            state = "running"   # or shared preparation it waits on runs (status_box.working_on)
         else:
             state = "waiting"
         step = min((_exp_step(r["id"]) for r in open_), key=lambda st: STEP_ORDER.index(st)) if open_ else ""
@@ -1423,7 +1425,9 @@ def compact(model, *, root=None, width=None):
     attention += [(r["id"], r.get("host"), "hung", f"no progress > {QUIET_SECONDS // 60} min")
                   for r in running if (r.get("quiet") or 0) > QUIET_SECONDS]
     pdone = sum(r["state"] == "done" for r in prep)
-    notes = [f"preparation (shared tasks, not experiments): {pdone:,} of {len(prep):,} done"] if pdone < len(prep) else []
+    prun = sum(r["state"] == "running" for r in prep)
+    notes = [f"preparation (shared tasks, not experiments): {pdone:,} of {len(prep):,} done, {prun:,} running"] \
+        if pdone < len(prep) else []
     if (Path(model["runs"]) / "STOP").exists():
         notes.append("STOP REQUESTED: workers stop after their current task")
     last = max((m["t"] for m in model.get("measured") or [] if m.get("t")), default=None)
