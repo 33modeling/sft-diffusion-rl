@@ -257,3 +257,16 @@ without changing the main study's behaviour: `run_grpo` reads an update count an
 that set them (only v0.3 tasks do), `run_judge` takes the judge model from the task when set and its input
 building moved to `judge_sets`, the calibration inputs to `calibration_inputs`, the intermediate record of one run
 to `analysis.run_record`. The main queue of 3,150 tasks is identical task for task (tests/test_v03.py).
+
+## Part 7: sft-diffusion-v0.4 (registered 2026-12-15, while the main study runs; nothing above changes)
+
+Does Dream find more distinct correct approaches than the best AR setting at the same accuracy floor when its
+decoding is perturbed in ways only a diffusion model allows (early-phase token temperature, random commit order in
+the early steps), against AR with the same early temperature and AR strategy prompting? Frontier pilot on the main
+pilot's problems, chosen on one half and tested on the other (H9); an RL stage (study primary-path, H10a/H10b) only
+when H9 holds. Design, literature, GPU hours (about 93, plus up to about 634 for the RL stage): docs/DESIGN-v0.4.md.
+Registration: configs/prereg.json "v04". Settings: configs/main.json "v04". Code: src/sdrl/v04.py. Shared code was
+changed without changing the main study's behaviour: the AR and Dream samplers take early-phase arguments that
+default to the old behaviour, `float64_sample_tokens` reads `dream_compat.STEP` (off unless a v0.4 setting turns it
+on for the early steps), `generator_messages` takes an optional approach, `measure._sample` passes the new fields
+only when a setting has them. The main queue of 3,150 tasks is identical task for task (tests/test_v04.py).

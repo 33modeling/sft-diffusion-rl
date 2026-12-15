@@ -20,11 +20,14 @@ def ctx(tmp_path):
 def test_main_queue_unchanged_and_v03_last(ctx):
     from sdrl.grid import Context, build_queue
     q = build_queue(ctx)
-    off = Context({**ctx.cfg, "v03": {**ctx.cfg["v03"], "enabled": False}}, root=ROOT)
+    off = Context({**ctx.cfg, "v03": {**ctx.cfg["v03"], "enabled": False},
+                   "v04": {**ctx.cfg["v04"], "enabled": False}}, root=ROOT)
     off.runs = ctx.runs
     base = build_queue(off)
     assert len(base) == 3150 and q[:len(base)] == base      # ids, dependencies, parameters, estimates
-    extra = q[len(base):]
+    v04 = [t for t in q[len(base):] if t["id"].startswith("v04/")]   # between the main queue and v0.3 (test_v04.py)
+    extra = q[len(base) + len(v04):]
+    assert q[len(base):len(base) + len(v04)] == v04
     assert all(t["id"].startswith("v03/") for t in extra)
     ids = {t["id"] for t in q}
     assert all(d in ids for t in extra for d in t["deps"])

@@ -49,6 +49,16 @@ def finished(tiny, tmp_path_factory):
         name = kw["generator"]
         for r in rows:
             p = next(x for x in problems if x["id"] == r["pid"])
+            idx = int(p["id"].split(":")[-1])
+            if name.startswith(("pilot:dream-early", "pilot:ar-strategy")):
+                # v0.4 frontier pilot: every sample correct; perturbed Dream 3 or 4 approaches per problem (by
+                # parity), AR strategy prompting 2: the frontier choice is Dream, and H9 has unequal differences
+                k = (3 + idx % 2) if name.startswith("pilot:dream-early") else 2
+                r["text"] = correct_variants(p, r["j"] % k)
+                r["finished"] = True
+                r["correct"] = score(r["text"], p["gold"])["correct"]
+                r["verified"] = int(verified(r["text"], p["gold"], kw["task"]))
+                continue
             infill = "infill" in name
             if r["j"] % 2 and not infill:
                 continue
@@ -182,7 +192,9 @@ def test_intermediate_records_exported(finished):
     assert {(r["condition"], r["seed"]) for r in main} == {(c.replace("Cp", "C′"), s) for c in cfg["conditions"]
                                                           for s in st["seeds"]}
     assert {(r["condition"], r["seed"]) for r in long} == {(c, s) for c in ("A", "B", "C′", "D") for s in st["seeds"]}
-    assert len(recs) == len(main) + len(long)
+    path_ = [r for r in recs if r["study"] == "primary-path"]   # v0.4 RL stage (test_v04_frontier_and_rl)
+    assert {r["condition"] for r in path_} == {"B", "C′", "D", "B_X", "S_X"}
+    assert len(recs) == len(main) + len(long) + len(path_)
     for r in recs:
         n = 5 if r["study"] == "primary-long" else updates
         assert r["grpo"] == "complete" and r["updates"] == n
@@ -195,7 +207,7 @@ def test_intermediate_records_exported(finished):
     rows = read_jsonl(path.with_name("intermediate.jsonl"))
     assert {r["series"] for r in rows} == {TRAIN_SERIES, HELDOUT_SERIES}
     assert all(r["status"] == "measured" for r in rows)
-    assert len(rows) == len(main) * (updates + 3) + len(long) * (5 + 5)
+    assert len(rows) == (len(main) + len(path_)) * (updates + 3) + len(long) * (5 + 5)
     held = [r for r in rows if r["series"] == HELDOUT_SERIES]
     assert all("pass@1" in r and "reward_mean" not in r for r in held)
 
@@ -239,4 +251,54 @@ def test_v03_additions(finished):
     text = report_text(result)
     for part in ("sft-diffusion-v0.3", "H7a pass@1 end B-D", "budget B(main)-A(long)", "second judge",
                  "H8 primary", "X3 base-student log-likelihood", "check: ok"):
+        assert part in text, part
+
+
+def test_v04_frontier_and_rl(finished):
+    """sft-diffusion-v0.4 (src/sdrl/v04.py): the early-phase Dream and AR settings and AR strategy prompting run on
+    the pilot problems through the real samplers (the tiny Dream calls the logits hook per step as Dream does); the
+    frontier rule chooses on the selection half and H9 tests on the other half; the RL stage generates the two new
+    sources, selects over five sources and trains B, C', D, B_X, S_X with tracking; the report has the section."""
+    from sdrl.analysis import check_intermediate, report_text, write_analysis
+    from sdrl.grid import grpo_id
+    from sdrl.util import read_json
+    from sdrl.v04 import path_study
+    ctx, tasks, *_ = finished
+    ids = {t["id"] for t in tasks}
+    for key in ("dream-early-f0.25-t1.5", "dream-early-f0.25-random", "ar-early-f0.25-t1.5", "ar-strategy-t1"):
+        assert ctx.complete(f"v04/pilot/judge/{key}") is not None
+    g = ctx.complete("v04/pilot/gen/dream-early-f0.25-t1.5/shard00")
+    assert g["settings"]["early_fraction"] == 0.25 and g["settings"]["early_temperature"] == 1.5
+    assert g["settings"]["alg"] in ("entropy", "origin")      # built on the first decision's Dream choice
+    s = ctx.complete("v04/pilot/gen/ar-strategy-t1/shard00")["settings"]
+    assert s["prompt"] == "strategy"
+    d = ctx.complete("v04/pilot/decide")
+    f = d["frontier"]
+    assert f["split"] == {"seed": ctx.cfg["v04"]["split_seed"], "selection": 2, "test": 2}
+    assert f["diffusion"]["chosen"] == "dream-early-f0.25-t1.5" and f["ar"]["chosen"] == "ar-strategy-t1"
+    assert f["H9"]["problems"] == 2
+    assert f["H9"]["mean"] == 1.5 and f["H9"]["supported"] is True        # alpha 0.2 in configs/smoke.json
+    assert d["rl"]["run"] and set(d["rl"]["sources"]) == {"path-dream", "path-ar"}
+    assert d["rl"]["conditions"] == ["B", "Cp", "D", "B_X", "S_X"] and d["rl"]["match"] == "B_X"
+    assert read_json(ctx.runs / "sdrl" / "v04" / "decision.json")["rl"] == d["rl"]
+    sel = ctx.complete(f"v04/select/gsm8k/g{ctx.cfg['generation']['generation_seed']}")
+    assert set(sel["sources"]) == {"diffusion", "ar", "ar-div", "path-dream", "path-ar"}
+    gen = [t for t in tasks if t["kind"] == "v04_generate"]
+    assert {t["params"]["source"] for t in gen} == {"path-dream", "path-ar"}
+    assert ctx.complete(gen[0]["id"])["setting"] in ("dream-early-f0.25-t1.5", "ar-strategy-t1")
+    st = path_study(ctx.cfg)
+    for cond in d["rl"]["conditions"]:
+        for seed in st["seeds"]:
+            rid = "v04/" + grpo_id(st, cond, seed)
+            assert rid in ids and ctx.complete(rid) is not None
+            assert ctx.complete(rid + "/eval/judge") is not None and ctx.complete(rid + "/track") is not None
+    _, result = write_analysis(ctx)
+    v = result["v04"]
+    assert v["H10"]["H10a"]["comparison"] == "B_X - S_X" and v["H10"]["H10a"]["n"] == 2
+    assert "p_holm" in v["H10"]["H10b"]
+    recs = [r for r in result["intermediate"] if r["study"] == "primary-path"]
+    assert len(recs) == 5 * len(st["seeds"]) and check_intermediate(recs, ctx.cfg) == []
+    text = report_text(result)
+    for part in ("sft-diffusion-v0.4", "H9 test half", "dream-early-f0.25-t1.5", "H10a pass@1 GRPO B_X-S_X",
+                 "early f0.25-t1.5"):
         assert part in text, part

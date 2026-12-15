@@ -128,6 +128,17 @@ X2 a second judge, microsoft/phi-4, on the registered judge's inputs (agreement,
 X3 base-student log-likelihood of each source's SFT data. About 259 GPU-h (estimate). Nothing of the main study
 changes.
 
+## sft-diffusion-v0.4: solution paths of perturbed Dream vs AR (registered 2026-12-15)
+
+docs/DESIGN-v0.4.md. Listed after the main study and the Planned Diffusion follow-up, before v0.3 (same three
+commands). Frontier pilot on the main pilot's 200 problems: Dream with a changed early phase (token temperature
+and/or random commit order in the first 10 % or 25 % of the denoising steps), the same early temperature for AR, and
+AR strategy prompting (8 fixed approaches), against the main pilot's 25 settings; per family the most approaches
+above the accuracy floor on one half of the problems, H9 (Dream choice > AR choice in approaches) on the other half.
+About 93 GPU-h (estimate). Only when H9 holds and a choice differs from the main study's: generation of the new
+sources over the MATH pool, a five-source intersection and study primary-path (B, C', D, B_X, S_X, 8 seeds; H10a
+X_dream > X_ar, H10b X_dream > D after GRPO), up to about 634 GPU-h more. Nothing of the main study changes.
+
 ## Layout
 
     src/sdrl/   grid.py (task queue + executors), lease.py, models.py, status.py (copied/adapted from opdgrid),
@@ -135,7 +146,8 @@ changes.
                 pilot.py (pilot grid, selection rule, gate), judge.py (LLM judge, grouping, approach count),
                 diffusion.py (masked-diffusion loss), dream_compat.py (incl. float64 draws), runtime.py,
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
-                analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions)
+                analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions),
+                v04.py (v0.4 frontier pilot and RL stage)
     configs/    main.json, h100.json (pins), smoke.json (tiny settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)

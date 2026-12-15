@@ -45,7 +45,8 @@ from .util import model_size, read_json, sha256_file, shuffled, stable_seed, tag
 PAIR = "sdrl"
 GENERATORS = ("diffusion", "ar")
 SOURCES = {"diffusion": "diffusion", "ar": "ar", "ar-div": "ar"}   # data source -> generator
-CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planned"}   # B_PD: Planned Diffusion
+CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planned",   # B_PD: Planned Diffusion
+                    "B_X": "path-dream", "S_X": "path-ar"}   # sft-diffusion-v0.4 frontier choices (v04.py)
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -435,6 +436,14 @@ def build_queue(ctx):
             out += planned_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("planned/queue-error", "pd-prep", "pd_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v0.4 (docs/DESIGN-v0.4.md, src/sdrl/v04.py): after the main study and the Planned Diffusion
+    # follow-up, before v0.3. Same error rule as above.
+    try:
+        from .v04 import v04_tasks
+        out += v04_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v04/queue-error", "v04-pilot", "v04_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     # ---- sft-diffusion-v0.3 additions (docs/DESIGN-v0.3.md, src/sdrl/v03.py): last in the queue, so a worker takes
     # them only when nothing of the main study or the Planned Diffusion follow-up is ready. Same error rule as above.
@@ -860,6 +869,11 @@ def format_status(model, **kwargs):
 
 
 # ================================================================ executors
+def v04_executors():
+    from .v04 import EXECUTORS
+    return EXECUTORS
+
+
 def v03_executors():
     from .v03 import EXECUTORS
     return EXECUTORS
@@ -885,7 +899,7 @@ def execute(ctx, t):
            "select": run_select, "sft": run_sft, "grpo": run_grpo, "eval": run_eval, "track": run_track,
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
-           "pd_error": run_pd_error, **v03_executors()}[t["kind"]]
+           "pd_error": run_pd_error, **v03_executors(), **v04_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -1128,11 +1142,11 @@ def run_judge(ctx, t, out):
 
 def judge_sets(ctx, p):
     """{set name: (rows, problem ids, question(id), row id key, verified/correct field)} that a judge task groups
-    (on: pilot | pd-pilot | eval | track)."""
+    (on: pilot | pd-pilot | v04-pilot | eval | track)."""
     from .measure import read_rows
     cfg = ctx.cfg
-    if p["on"] in ("pilot", "pd-pilot"):   # pd-pilot: the Planned Diffusion pilot (planned/pilot/gen/...)
-        prefix = "planned/pilot" if p["on"] == "pd-pilot" else "pilot"
+    if p["on"] in ("pilot", "pd-pilot", "v04-pilot"):   # pd-pilot: Planned Diffusion; v04-pilot: v0.4 frontier
+        prefix = {"pd-pilot": "planned/pilot", "v04-pilot": "v04/pilot"}.get(p["on"], "pilot")
         rows = []
         for kk in range(len(pilot_shards(ctx))):
             rows += read_rows(ctx.runs / PAIR / f"{prefix}/gen/{p['key']}/shard{kk:02d}" / "samples.jsonl.gz")

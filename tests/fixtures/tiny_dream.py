@@ -98,6 +98,9 @@ class TinyDreamModel(PreTrainedModel):
                 break
             logits = self(x, full, pos).logits
             logits = torch.cat([logits[:, :1], logits[:, :-1]], 1).float()
+            logits_hook = kwargs.get("generation_logits_hook_func")
+            if logits_hook is not None:   # as Dream: per step, before the draw (the v0.4 early phase uses it)
+                logits = logits_hook(i, x, logits)
             logits[..., mask_id] = -float("inf")
             probs = F.softmax(logits / max(g.temperature, 1e-5), -1)
             draw = torch.multinomial(probs.view(-1, probs.shape[-1]), 1).view(b, -1)

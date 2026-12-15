@@ -73,7 +73,7 @@
  ],
  "not_hypotheses": "comparisons expected regardless of the question (RL raises accuracy, more data raises SFT accuracy) are not counted",
  "config_sha256": {
-  "configs/main.json": "a0e7f183acb5a878508bce898d817b492e66b55d04bd86873e87289f2c9c59c9",
+  "configs/main.json": "5228220e0f21c67b9dd13ca6582638d4252ec7923904315238a941d08f313275",
   "configs/h100.json": "0be40678cf09d71084e5a7a2e1453ad74ff02717b54a6509cc3b32aac38fd08d"
  },
  "data_sha256": "806fac6eacd3aea1b6b8ecbf89582c21752e64693be795c9eefef29b234777db",
@@ -87,7 +87,8 @@
   "2026-12-03 amendment before any run (no task had started): Dream pilot grid widened for diversity, 12 -> 21 settings (temperature 1.2 and alg_temp 1.0 added; origin once per temperature since it ignores alg_temp); rule, floor, gate, AR settings unchanged. Reason: the premise is that Dream adds diversity, so the pilot offers its most diverse usable samplers. Details: docs/DESIGN.md Part 4.",
   "2026-12-04 amendment before any run (code review; no task had started, no output existed): (1) the AR generator samples with transformers and its unmerged float32 adapter (generators.ar.engine \"hf\", was \"auto\" = vLLM when importable on a bf16 merge that rounded away most of the LoRA update), the same way as Dream; (2) Dream infilling batches rows by suffix length (Dream unmasks a batch-average count per step); (3) the final tracking snapshot is the tracking subset of the final evaluation's rows (the same draw), not a second sampling pass; (4) model downloads fetch the commits pinned in configs/h100.json. Hypotheses, conditions, tests, alpha, metrics and the pilot rule are unchanged.",
   "2026-12-05 addition while the main study runs (generator pilot and generation in progress; no pilot decision, no student result existed): the Planned Diffusion follow-up (section planned_diffusion, configs/main.json \"planned\", docs/PLAN-planned-diffusion.md, DESIGN.md Part 5). configs/main.json gains only the \"planned\" section (every other key byte-identical in value; new sha256 above). Hypotheses H1-H4, conditions A-E, tests, alpha, the pilot rule and every task of the main queue (ids, dependencies, parameters, estimates) are unchanged; the follow-up's tasks are listed only after trigger T1 or T2.",
-  "2026-12-08 addition while the main study runs (sft-diffusion-v0.3; no student result existed outside the cluster and none was looked at): long RL to 600 updates for A, B, C', D (H7a, H7b), a second judge of another model family (H8, agreement, pilot rule re-run), base-student log-likelihood of each source's SFT data (descriptive). configs/main.json gains only the \"v03\" section, configs/h100.json only the microsoft/phi-4 pin (new sha256 above); every task of the main queue and of the Planned Diffusion follow-up is unchanged; the v0.3 tasks are listed last. Details: section v03, docs/DESIGN-v0.3.md, DESIGN.md Part 6."
+  "2026-12-08 addition while the main study runs (sft-diffusion-v0.3; no student result existed outside the cluster and none was looked at): long RL to 600 updates for A, B, C', D (H7a, H7b), a second judge of another model family (H8, agreement, pilot rule re-run), base-student log-likelihood of each source's SFT data (descriptive). configs/main.json gains only the \"v03\" section, configs/h100.json only the microsoft/phi-4 pin (new sha256 above); every task of the main queue and of the Planned Diffusion follow-up is unchanged; the v0.3 tasks are listed last. Details: section v03, docs/DESIGN-v0.3.md, DESIGN.md Part 6.",
+  "2026-12-15 addition while the main study runs (sft-diffusion-v0.4; no v0.4 task had run, no student result existed outside the cluster and none was looked at): a frontier pilot of perturbed Dream decoding against AR early temperature and AR strategy prompting, chosen on one half of the pilot problems and tested on the other (H9), and an RL stage only when H9 holds (H10a, H10b). configs/main.json gains only the \"v04\" section (new sha256 above); every task of the main queue, of the Planned Diffusion follow-up and of v0.3 is unchanged; the v0.4 tasks are listed after the main study and the follow-up, before v0.3. Details: section v04, docs/DESIGN-v0.4.md, DESIGN.md Part 7."
  ],
  "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
  "planned_diffusion": {
@@ -215,6 +216,62 @@
    "fit": 0.9,
    "total": 259.4,
    "note": "estimates from configs/main.json estimates_hours (python -m sdrl queue dry-run), not measurements"
+  }
+ },
+ "v04": {
+  "registered": "2026-12-15, sft-diffusion-v0.4, while the main study runs; before any v0.4 task ran; no pilot decision or student result was looked at",
+  "registered_before_any_v04_run": true,
+  "design": "docs/DESIGN-v0.4.md",
+  "code": "src/sdrl/v04.py; early phase in runtime.py and dream_compat.py; strategy prompt in prompts.py; configs/main.json \"v04\"",
+  "scope": "hypotheses H1-H8, conditions A-E, the pilot rule, the Planned Diffusion follow-up, v0.3 and every task of their queues are unchanged (tests/test_v04.py, tests/test_v03.py)",
+  "stage_F": {
+   "problems": "the main pilot's 200 MATH training problems, 16 samples each, the main study's fine-tuned generators and judge",
+   "dream_settings": "the first decision's Dream setting with an early phase over the first f x steps denoising steps: token temperature T_e for (f, T_e) in {0.1, 0.25} x {1.5, 2.0}; random commit order for f in {0.1, 0.25}; both at f 0.25, T_e 1.5 (7 settings)",
+   "ar_settings": "the AR' setting with the first f x max_new tokens at T_e, (f, T_e) in {0.1, 0.25} x {1.5, 2.0} (4); AR plain prompt plus approach STRATEGIES[j mod 8] at T 0.6 and 1.0, top-p 0.95 (2)",
+   "families": "Dream: the main pilot's 21 standard settings + 7; AR: the main pilot's 4 + 6",
+   "split": "seeded split (split_seed 20261215) of the 200 problems into a selection half and a test half of 100",
+   "rule": "on the selection half: floor = accuracy of AR at T 1.0 minus 5 points; per family the most approaches among settings with accuracy >= floor (ties: accuracy, then order; pilot.choose)"
+  },
+  "stage_R": {
+   "trigger": "H9 supported and at least one choice differs from the main study's (Dream: pilot/final setting in standard mode; AR: the AR' choice)",
+   "sources": "path-dream (Dream choice) and/or path-ar (AR choice), 16 samples per MATH pool problem, generation seed 1, only when different",
+   "study": "primary-path: Qwen2.5-1.5B on MATH, seeds 11-88; B, C', D, B_X (when path-dream), S_X (when path-ar) on the intersection over all sources; C', D, S_X matched in updates to B_X (B when no B_X); main SFT, GRPO 200 updates, evaluation 64 samples, judge after RL, snapshots and held-out tracking every 25 updates, training-batch reward per update as a separate series"
+  },
+  "hypotheses": {
+   "H9": {
+    "comparison": "Dream choice > AR choice",
+    "metric": "per-problem approach count on the test half, problems where both have >= 2 verified solutions",
+    "test": "one-sided paired t over problems, alpha 0.05"
+   },
+   "H10a": {
+    "comparison": "X_dream > X_ar (X_dream = B_X or B; X_ar = S_X or C')",
+    "metric": "pass@1 after GRPO (64 samples, MATH-500)",
+    "test": "one-sided paired t over the 8 seeds"
+   },
+   "H10b": {
+    "comparison": "X_dream > D",
+    "metric": "pass@1 after GRPO",
+    "test": "one-sided paired t over the 8 seeds"
+   }
+  },
+  "family": {
+   "H10": [
+    "H10a",
+    "H10b"
+   ],
+   "adjustment": "Holm within H10; H9 alone (it decides the RL stage)"
+  },
+  "recorded_without_decision": "accuracy, approaches and Pareto front of every setting on all 200 problems; test-half accuracies against the floor; per (f, T_e) the approach gain of the Dream early phase over its base next to the AR early phase over AR'; AUC and approach counts before and after RL X_dream vs X_ar; pass@1 X_dream vs B and vs C' when they differ",
+  "planned_gpu_hours": "stage F 93.4; stage R up to 633.9 (path-dream generation 466.7); estimates, not measurements",
+  "literature": "survey sft-diffusion-rl-paper/docs/survey/04-diffusion-path-premise-and-alternatives.md (2026-12-14): 2609.39859, 2604.00375, 2611.10486, 2603.04893, 2601.22629, 2608.29188, 2605.08472, 2609.32482",
+  "files_sha256": {
+   "configs/main.json": "5228220e0f21c67b9dd13ca6582638d4252ec7923904315238a941d08f313275",
+   "docs/DESIGN-v0.4.md": "68c9d932905843329519af13399911637e696de914faa3a4642c05f18e274f8b",
+   "src/sdrl/v04.py": "bf720f0689d357918c4afb8bebecdbac1b47f1d0aee5cb1f53d5d38ee4734b98",
+   "src/sdrl/prompts.py": "993ba463b7b72dfb57633b223f28994f7e96e9f9d78750b328dfc201a03b61e3",
+   "src/sdrl/dream_compat.py": "de95bc63a670197b4a03d7da2ba4e4dbe09aab371cfe727cab775c8b1c2d70fe",
+   "src/sdrl/runtime.py": "46344951aecb4f1906455612daa8672898cf7f34547632d81db08783fcf2077d",
+   "src/sdrl/measure.py": "86df638481837fc4939312f19d64bde8e776a754afe9b37a249084ec1f93c221"
   }
  }
 }

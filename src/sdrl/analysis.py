@@ -229,8 +229,9 @@ def analyze(ctx):
     out["intermediate_check"] = check_intermediate(out["intermediate"], cfg)
     out["gpu_hours"] = gpu_hours(ctx)
     out["planned"] = planned_analysis(ctx, values, alpha)
-    from . import v03
+    from . import v03, v04
     out["v03"] = v03.analysis(ctx, values, alpha)
+    out["v04"] = v04.analysis(ctx, values, alpha)
     return out
 
 
@@ -398,6 +399,9 @@ def intermediate(ctx):
             for seed in st["seeds"]:
                 out.append(run_record(ctx, st, cond, seed, grpo_id(st, cond, seed), int(cfg["grpo"]["updates"]),
                                       track_steps(cfg), tracked(cfg, st["name"])))
+    from . import v04
+    for st, cond, seed, rid in v04.rl_runs(cfg, ctx):   # sft-diffusion-v0.4 RL stage (study primary-path)
+        out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
     if v03.enabled(cfg):   # sft-diffusion-v0.3 long-RL runs: the same two series up to their last update
         for st, cond, seed, rid in v03.long_runs(cfg, ctx):
             out.append(run_record(ctx, st, cond, seed, rid, v03.long_updates(cfg), v03.long_steps(cfg), True))
@@ -680,7 +684,8 @@ def report_text(result):
         lines.append(f"\n== studies not run: {result['not_run']} — " + "; ".join(
             f"{u.get('model')}: {u.get('error', '')[:200]}" for u in result.get("unavailable", [])))
     lines += planned_text(result.get("planned"))
-    from . import v03
+    from . import v03, v04
+    lines += v04.text(result.get("v04"))
     lines += v03.text(result.get("v03"))
     lines.append("\n== generators")
     for k, v in result["generators"].items():

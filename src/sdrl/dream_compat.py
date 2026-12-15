@@ -116,6 +116,14 @@ def torch_sort(x):
     return x.sort(-1, descending=True)
 
 
+# sft-diffusion-v0.4 early phase (runtime.DreamRuntime.sample): set per denoising step by the logits hook, which Dream
+# calls right before sample_tokens in the same step. random_order: the returned confidence is log(u) of a float64
+# uniform draw u per position, so the positions committed in this step are a random choice (the drawn tokens are
+# unchanged). log keeps the order of u and, unlike u itself, stays distinct near the top after the cast to the
+# logits' dtype (bfloat16 has about 256 values in [0.5, 1); ties there would let topk's tie order pick positions).
+STEP = {"random_order": False}
+
+
 def float64_sample_tokens(logits, temperature=0.0, top_p=None, top_k=None, margin_confidence=False, neg_entropy=False,
                           chunk=2048):
     """Dream's sample_tokens with the draw in float64, chunked over positions (see the module docstring)."""
@@ -141,6 +149,8 @@ def float64_sample_tokens(logits, temperature=0.0, top_p=None, top_k=None, margi
             confidence = top2[:, 0] - top2[:, 1]
         if neg_entropy:
             confidence = (probs * torch.log(probs + 1e-10)).sum(-1)
+        if STEP["random_order"]:
+            confidence = torch.rand(confidence.shape, dtype=torch.float64, device=confidence.device).log()
         confidences.append(confidence.to(logits.dtype))   # Dream stores it in a tensor of the logits' dtype
         tokens.append(x0)
     if not tokens:

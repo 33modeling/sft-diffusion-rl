@@ -15,6 +15,12 @@ Dream answer-conditioned infilling (pilot gate fallback): the generation region 
 suffix stating the gold answer and the end token; only the positions before it are masked and denoised. The task's
 answer line is in the suffix, so a sample is verified on its body (scoring.verified_body).
 
+AR strategy prompting (sft-diffusion-v0.4, docs/DESIGN-v0.4.md, registered 2026-12-15 before any v0.4 run): sample j
+of a problem gets the plain generator message plus one approach from a fixed list of eight, STRATEGIES[j mod 8], so
+16 samples use each approach twice. The list was written before any run, for MATH-style problems, after the
+strategy-conditioned data of arXiv 2605.08472 (Polya heuristics) and 2609.32482 (strategy-tagged SFT). The approach
+is a request, not a check: a sample that ignores it is kept and judged like any other.
+
 LLM judge (Qwen3-14B, thinking off): one user message with the problem and two correct solutions; the judgment is the
 next-token comparison of "A" (same approach) and "B" (different approaches) after the assistant prefix.
 """
@@ -32,6 +38,17 @@ INFILL_SUFFIX = {
     "gsm8k": "\n#### {answer}",
     "math": "\n\nTherefore, the final answer is $\\boxed{{{answer}}}$.",
 }
+STRATEGIES = (
+    "Set up equations or expressions for the unknown quantities and solve them algebraically.",
+    "Work backwards from what is asked, or from the form the answer must take.",
+    "Split the problem into cases and handle each case separately.",
+    "Try small cases or concrete values, find the pattern, and then justify it.",
+    "Draw a geometric picture or place the problem in coordinates.",
+    "Use a substitution or change of variables that makes the problem simpler.",
+    "Count or compute the complement of what is asked and subtract it.",
+    "Use symmetry, an invariant, or a known identity or theorem that applies directly.",
+)
+STRATEGY_INSTRUCTION = "Use this approach: {strategy}"
 JUDGE_TEMPLATE = (
     "Below are a math problem and two correct solutions to it. Decide whether the two solutions use the same "
     "approach: the same underlying strategy or key idea. Ignore differences in wording, notation, level of detail, "
@@ -45,8 +62,10 @@ def student_text(problem):
     return STUDENT_TEMPLATE.format(question=problem["question"])
 
 
-def generator_messages(problem, task, earlier=None):
+def generator_messages(problem, task, earlier=None, strategy=None):
     text = f"{problem['question']}\n\n{INSTRUCTIONS[task]}"
+    if strategy is not None:
+        text += "\n" + STRATEGY_INSTRUCTION.format(strategy=strategy)
     if earlier:
         listed = "\n\n".join(f"### Earlier solution {k + 1}\n{e.strip()}" for k, e in enumerate(earlier))
         text += f"\n\n{DIFFERENT_INTRO}\n\n{listed}\n\n{DIFFERENT_INSTRUCTION}"
@@ -68,5 +87,7 @@ def all_prompts():
             "generator": {t: generator_messages(example, t) for t in INSTRUCTIONS},
             "generator_different_method": {t: generator_messages(example, t, ["<sample 0>", "<sample 1>"])
                                            for t in INSTRUCTIONS},
+            "generator_strategy": {t: generator_messages(example, t, strategy=STRATEGIES[0]) for t in INSTRUCTIONS},
+            "strategies": list(STRATEGIES),
             "dream_infill_suffix": {t: infill_suffix(t, "<gold>") for t in INFILL_SUFFIX},
             "judge": judge_messages("<problem>", "<solution a>", "<solution b>")}

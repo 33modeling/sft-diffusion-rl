@@ -65,13 +65,20 @@ def sample_row(runtime, p, j, o, task, infill=False):
 
 
 def _sample(runtime, prompts, seeds, settings, max_new, suffixes=None):
+    early = {}   # sft-diffusion-v0.4 early phase; absent in every main-study setting, so the calls stay as before
+    if settings.get("early_fraction"):
+        n = int(round(float(settings["early_fraction"]) * (settings["steps"] if settings["kind"] == "diffusion"
+                                                            else max_new)))
+        early = ({"early_steps": n, "early_temperature": settings.get("early_temperature"),
+                  "early_order": settings.get("early_order")} if settings["kind"] == "diffusion" else
+                 {"early_tokens": n, "early_temperature": settings["early_temperature"]})
     if settings["kind"] == "diffusion":
         return runtime.sample(prompts, seeds, max_new=max_new, steps=settings["steps"],
                               temperature=settings["temperature"], top_p=settings.get("top_p"),
                               alg=settings["alg"], alg_temp=settings.get("alg_temp"),
-                              batch_seqs=int(settings.get("batch", 32)), suffixes=suffixes)
+                              batch_seqs=int(settings.get("batch", 32)), suffixes=suffixes, **early)
     return runtime.sample(prompts, seeds, max_new=max_new, temperature=settings["temperature"],
-                          top_p=settings.get("top_p", 1.0), batch_seqs=int(settings.get("batch", 32)))
+                          top_p=settings.get("top_p", 1.0), batch_seqs=int(settings.get("batch", 32)), **early)
 
 
 def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, settings, out_dir, report=None,
@@ -94,6 +101,9 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
             done.setdefault(row["pid"], {})[row["j"]] = row
     infill = bool(settings.get("infill"))
     sequential = settings.get("prompt", "standard") == "different"
+    strategic = settings.get("prompt", "standard") == "strategy"   # v0.4: sample j gets STRATEGIES[j mod 8]
+    if strategic:
+        from .prompts import STRATEGIES
     window = int(settings.get("window", 3))
     started = time.monotonic()
     total = len(problems) * n
@@ -104,7 +114,10 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
             earlier = None
             if sequential and j > 0:
                 earlier = [done[p["id"]][i]["text"] for i in range(max(0, j - window), j)]
-            prompts.append(runtime.prompt_ids(p, earlier) if earlier else runtime.prompt_ids(p))
+            if strategic:
+                prompts.append(runtime.prompt_ids(p, strategy=STRATEGIES[j % len(STRATEGIES)]))
+            else:
+                prompts.append(runtime.prompt_ids(p, earlier) if earlier else runtime.prompt_ids(p))
             seeds.append(stable_seed(gen_seed, generator, task, p["id"], j))
             if infill:
                 suffixes.append(runtime.encode(infill_suffix(task, p["gold"])) + [runtime.end_id])

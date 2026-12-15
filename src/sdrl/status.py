@@ -45,6 +45,9 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           # Planned Diffusion follow-up (listed only after a trigger fired; docs/PLAN-planned-diffusion.md)
           ("pd-prep", "PD annotate+SFT", "tasks"), ("pd-pilot", "PD pilot", "tasks"),
           ("pd-generate", "PD generation", "tasks"), ("pd-students", "PD students", "tasks"),
+          # sft-diffusion-v0.4 (docs/DESIGN-v0.4.md): frontier pilot, then RL only when H9 holds
+          ("v04-pilot", "v0.4 frontier pilot", "tasks"), ("v04-generate", "v0.4 generation", "tasks"),
+          ("v04-students", "v0.4 students", "tasks"),
           # sft-diffusion-v0.3 additions (docs/DESIGN-v0.3.md), last in the queue
           ("v03-rl", "v0.3 long RL", "tasks"), ("v03-judge", "v0.3 judge 2", "tasks"), ("v03-fit", "v0.3 data fit", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
@@ -1281,11 +1284,13 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "grpo": "student GRPO runs", "grpo-eval": "evaluate GRPO students", "track": "held-out curve points",
               "pd-prep": "PD annotate + SFT", "pd-pilot": "PD pilot", "pd-generate": "PD generation",
               "pd-students": "PD students", "v03-rl": "v0.3 GRPO to 600 updates", "v03-judge": "v0.3 second judge (phi-4)",
-              "v03-fit": "v0.3 data fit (NLL)"}
+              "v03-fit": "v0.3 data fit (NLL)", "v04-pilot": "v0.4 frontier pilot (perturbed Dream vs AR)",
+              "v04-generate": "v0.4 generation of the frontier choices", "v04-students": "v0.4 students"}
 
 
 def _study(block):
-    return "v0.3" if block.startswith("v03") else "planned diffusion" if block.startswith("pd-") else "main study"
+    return "v0.3" if block.startswith("v03") else "v0.4" if block.startswith("v04") else \
+        "planned diffusion" if block.startswith("pd-") else "main study"
 
 
 def speed_lines(model, running, width):
@@ -1326,7 +1331,7 @@ def speed_lines(model, running, width):
 
 
 
-EXP_RE = re.compile(r"^(?:(v03|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+EXP_RE = re.compile(r"^(?:(v03|v04|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
 STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
 
 
@@ -1384,7 +1389,8 @@ def compact(model, *, root=None, width=None):
     exps, prep = experiments(recs)
     groups = {}
     for x in exps:
-        name = ("v0.3 " if x["study"] == "v0.3" else "PD " if x["study"] == "planned diffusion" else "") + \
+        name = ("v0.3 " if x["study"] == "v0.3" else "v0.4 " if x["study"] == "v0.4" else
+                "PD " if x["study"] == "planned diffusion" else "") + \
             f"{x['model']} {x['task']}"
         groups.setdefault((x["study"] != "main study", x["study"], name), []).append(x)
     rows = []

@@ -109,7 +109,9 @@ class Base:
         drop = set(self.stop_ids) | {self.fill_id, self.pad_id}
         return self.tokenizer.decode([t for t in ids if t not in drop], skip_special_tokens=True)
 
-    def prompt_ids(self, problem, earlier=None):
+    def prompt_ids(self, problem, earlier=None, strategy=None):
+        if strategy is not None:   # sft-diffusion-v0.4 strategy prompting (prompts.STRATEGIES)
+            return self.render(problem, earlier, strategy=strategy)
         return self.render(problem, earlier) if earlier else self.render(problem)
 
     def target_ids(self, text):
@@ -140,10 +142,10 @@ class ARRuntime(Base):
         self.track_entropy = False
         self.last_entropy = None
 
-    def render(self, problem, earlier=None):
+    def render(self, problem, earlier=None, strategy=None):
         from .prompts import generator_messages, student_text
         if self.chat:
-            return self.chat_ids(generator_messages(problem, self.task, earlier))
+            return self.chat_ids(generator_messages(problem, self.task, earlier, strategy))
         return self.encode(student_text(problem))
 
     def chat_ids(self, messages):
@@ -156,8 +158,14 @@ class ARRuntime(Base):
 
     # ------------------------------------------------------------ sampling
     @torch.no_grad()
-    def sample(self, prompts, seeds, *, max_new, temperature=1.0, top_p=1.0, batch_seqs=32):
-        """One response per (prompt, seed): [{"response_ids", "finished"}] in input order."""
+    def sample(self, prompts, seeds, *, max_new, temperature=1.0, top_p=1.0, batch_seqs=32, early_tokens=0,
+               early_temperature=None):
+        """One response per (prompt, seed): [{"response_ids", "finished"}] in input order. early_tokens > 0
+        (sft-diffusion-v0.4): the first early_tokens tokens of every response are drawn at early_temperature, the
+        rest at temperature (top-p unchanged)."""
+        early_tokens = int(early_tokens or 0)
+        if early_tokens and early_temperature is None:
+            raise ValueError("early_tokens needs early_temperature")
         from transformers import DynamicCache
         if len(prompts) != len(seeds):
             raise ValueError("one seed per prompt")
@@ -192,7 +200,7 @@ class ARRuntime(Base):
             responses = [[] for _ in chunk]
             finished = [False] * len(chunk)
             following = position[:, -1] + 1
-            for _ in range(max_new):
+            for position_k in range(max_new):
                 if not torch.isfinite(logits).all():
                     raise RuntimeError("nonfinite logits during sampling")
                 if self.track_entropy:
@@ -201,7 +209,8 @@ class ARRuntime(Base):
                     entropy_tokens += logits.shape[0]
                     for r, h in zip(alive, (-(logp.exp() * logp)).sum(-1).tolist()):
                         row_entropy[chunk[r]] += h
-                token = draw_tokens(logits, [generators[r] for r in alive], temperature, top_p)
+                token = draw_tokens(logits, [generators[r] for r in alive],
+                                    early_temperature if position_k < early_tokens else temperature, top_p)
                 keep = []
                 for k, (r, t) in enumerate(zip(alive, token.tolist())):
                     responses[r].append(t)
@@ -388,9 +397,9 @@ class DreamRuntime(Base):
         self.mask_id = int(self.model.config.mask_token_id)
         self.chunk_sizes = []   # rows per diffusion_generate call, in order (negative: split after out of memory)
 
-    def render(self, problem, earlier=None):
+    def render(self, problem, earlier=None, strategy=None):
         from .prompts import generator_messages
-        text = self.tokenizer.apply_chat_template(generator_messages(problem, self.task, earlier), tokenize=False,
+        text = self.tokenizer.apply_chat_template(generator_messages(problem, self.task, earlier, strategy), tokenize=False,
                                                   add_generation_prompt=True)
         return self.encode(text)
 
@@ -418,15 +427,28 @@ class DreamRuntime(Base):
 
     @torch.no_grad()
     def sample(self, prompts, seeds, *, max_new, steps, temperature, top_p, alg, alg_temp, batch_seqs=32,
-               suffixes=None):
+               suffixes=None, early_steps=0, early_temperature=None, early_order=None):
         """Responses of length max_new decoded in `steps` steps; [{"response_ids", "finished"}] in input order.
         seeds: one per prompt; the batch seed is the first member's seed. suffixes: per prompt the token ids fixed at
         the end of the generation region (answer-conditioned infilling), or None; such a response is
         {"response_ids": body up to its first end token + suffix, "body_ids", "finished": True}. Rows are taken in
         prompt-length order and a call holds at most batch_seqs rows, fewer when long prompts would not fit in GPU
-        memory (dream_rows_cap); the rows per call are appended to self.chunk_sizes."""
+        memory (dream_rows_cap); the rows per call are appended to self.chunk_sizes.
+        Early phase (sft-diffusion-v0.4, docs/DESIGN-v0.4.md): in the first early_steps denoising steps the token
+        draw uses early_temperature instead of temperature (the logits are scaled by temperature / early_temperature
+        before Dream divides them by temperature, so top-p and the confidence see the early temperature), and with
+        early_order "random" the positions committed in those steps are chosen at random (the confidence of every
+        masked position is replaced by the log of a float64 uniform draw; dream_compat.STEP). Later steps are
+        Dream's own."""
         settings = {"max_new_tokens": int(max_new), "steps": int(steps), "temperature": float(temperature),
                     "top_p": top_p, "alg": alg, "alg_temp": alg_temp}
+        early_steps = int(early_steps or 0)
+        if early_order not in (None, "random"):
+            raise ValueError(f"early_order must be None or 'random', not {early_order!r}")
+        if early_steps and early_temperature is not None and float(temperature) <= 0:
+            raise ValueError("an early temperature needs a base temperature > 0")
+        self._early = {"steps": early_steps, "temperature": early_temperature, "order": early_order,
+                       "base": float(temperature)} if early_steps else None
         out = [None] * len(prompts)
         self.model.eval()
         groups = [list(range(len(prompts)))]
@@ -494,6 +516,17 @@ class DreamRuntime(Base):
         torch.manual_seed(int(seeds[index[0]]) % (2 ** 63))
         config = dream_compat.generation_config(self.model, **settings)
         hook = {}
+        early = getattr(self, "_early", None)
+        if early:
+            from .dream_compat import STEP
+
+            def early_logits(step, x, logits, early=early):
+                inside = step is not None and step < early["steps"]
+                STEP["random_order"] = bool(inside and early["order"] == "random")
+                if inside and early["temperature"] is not None:
+                    logits = logits * (early["base"] / float(early["temperature"]))
+                return logits
+            hook["generation_logits_hook_func"] = early_logits
         if suffixes is not None:
             tails = [list(suffixes[i]) for i in index]
 
@@ -507,8 +540,13 @@ class DreamRuntime(Base):
                         raise RuntimeError(f"infilling rows of one call hold different numbers of masks: "
                                            f"{left.tolist()}")
                 return x
-            hook = {"generation_tokens_hook_func": place}
-        result = self.model.diffusion_generate(ids, generation_config=config, attention_mask=mask, **hook)
+            hook["generation_tokens_hook_func"] = place
+        try:
+            result = self.model.diffusion_generate(ids, generation_config=config, attention_mask=mask, **hook)
+        finally:
+            if early:
+                from .dream_compat import STEP
+                STEP["random_order"] = False
         sequences = result.sequences if hasattr(result, "sequences") else result
         for k, i in enumerate(index):
             gen = sequences[k, width:].tolist()

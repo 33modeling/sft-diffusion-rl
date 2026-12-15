@@ -20,5 +20,8 @@
  "runtime": {"device": "cpu", "vocab_chunk": 7, "checkpoint_every": 1},
  "queue": {"min_free_gb": 0},
  "planned": {"enabled": false},
- "v03": {"long_rl": {"updates": 5}, "judge2": {"model": "tiny-judge2"}, "fit": {"micro_batch": 4}}
+ "v03": {"long_rl": {"updates": 5}, "judge2": {"model": "tiny-judge2"}, "fit": {"micro_batch": 4}},
+ "v04": {"task": "gsm8k", "alpha": 0.2,
+         "dream_early": [{"fraction": 0.25, "temperature": 1.5}, {"fraction": 0.25, "order": "random"}],
+         "ar_early": [{"fraction": 0.25, "temperature": 1.5}], "ar_strategy": {"temperature": [1.0]}}
 }

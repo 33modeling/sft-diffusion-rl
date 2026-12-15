@@ -102,5 +102,21 @@
               "judge_final": true},
   "judge2": {"model": "microsoft/phi-4", "calibration": true, "pilot": true, "studies": ["primary"]},
   "fit": {"studies": ["primary", "rep-gsm8k", "rep-qwen3", "rep-olmo"], "micro_batch": 16}
+ },
+ "v04": {
+  "note": "sft-diffusion-v0.4 (registered 2026-12-15 before any v0.4 run; docs/DESIGN-v0.4.md, configs/prereg.json v04, src/sdrl/v04.py). Frontier pilot: perturbed Dream decoding (early-phase temperature and random commit order on the chosen Dream setting), the same early temperature for AR, and AR strategy prompting, against the main pilot's 25 settings, chosen on one half of the pilot problems and tested (H9) on the other. RL stage (study primary-path) only when H9 holds and a chosen setting differs from the main study's. Nothing of the main study, the Planned Diffusion follow-up or v0.3 changes.",
+  "enabled": true,
+  "task": "math",
+  "split_seed": 20261215,
+  "alpha": 0.05,
+  "dream_early": [{"fraction": 0.1, "temperature": 1.5}, {"fraction": 0.1, "temperature": 2.0},
+                  {"fraction": 0.25, "temperature": 1.5}, {"fraction": 0.25, "temperature": 2.0},
+                  {"fraction": 0.1, "order": "random"}, {"fraction": 0.25, "order": "random"},
+                  {"fraction": 0.25, "temperature": 1.5, "order": "random"}],
+  "ar_early": [{"fraction": 0.1, "temperature": 1.5}, {"fraction": 0.1, "temperature": 2.0},
+               {"fraction": 0.25, "temperature": 1.5}, {"fraction": 0.25, "temperature": 2.0}],
+  "ar_strategy": {"temperature": [0.6, 1.0], "top_p": 0.95},
+  "rl": {"main_study": "primary", "study": "primary-path", "conditions": ["B", "Cp", "D"]},
+  "estimates_hours": {"note": "planning estimates, not measurements: the main rates (estimates_hours) per sample; the strategy line adds about 20 prompt tokens, hence factor 1.05 on the AR rate", "strategy_factor": 1.05}
  }
 }
