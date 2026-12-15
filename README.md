@@ -36,8 +36,10 @@ loss and mixed-reward fraction.
     bash scripts/run.sh report             # writes one text file and prints its path
 
 The same `bash scripts/run.sh` on every node: the nodes share one task queue through `$WORK` (file leases with
-heartbeats; a task of a dead node is resumed by another from its last checkpoint). Starting it again after a fix
-clears the failure records, so STOPPED tasks run again.
+heartbeats; a task of a dead node is resumed by another from its last checkpoint). At a start, a STOPPED task
+(failed twice) is tried again when the checkout is newer than the code that failed, or at most twice under the same
+code; after that it stays STOPPED until `bash scripts/run.sh retry-failed`. (Before 12-16 every start cleared all
+failure records; with nodes restarting all the time, two code bugs then reran for six days without one finished task.)
 
 ## Where things go
 

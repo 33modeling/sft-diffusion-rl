@@ -4,7 +4,9 @@
   queue run             run tasks one at a time in this process (stops at the first error)
   queue worker          leased tasks shared with every other worker on every node (--wait: until the queue is done)
   queue status          needs attention, nodes, stage table, summary box last (--full, --watch [s], --all-nodes)
-  queue retry-failed    clear failure records (run.sh does this when it starts)
+  queue retry-failed    clear every failure record (a person, after fixing the cause)
+  queue restart-failed  what run.sh does when it starts: STOPPED tasks get a fresh failure budget after newer code,
+                        or at most twice under the same code; otherwise they stay STOPPED (Leases.restart_failures)
   analyze               runs/analysis/analysis.json
   report --out FILE     one text file: status, analysis H1-H4 with Holm, diversity tables, per-seed values,
                         generators, reward curves, GPU hours, failures
@@ -43,7 +45,7 @@ def main(argv=None):
     parser.add_argument("--root", default=".", help="repository root (paths in the config are relative to it)")
     sub = parser.add_subparsers(dest="command", required=True)
     queue = sub.add_parser("queue")
-    queue.add_argument("action", choices=["dry-run", "run", "worker", "status", "retry-failed"])
+    queue.add_argument("action", choices=["dry-run", "run", "worker", "status", "retry-failed", "restart-failed"])
     queue.add_argument("--wait", action="store_true")
     queue.add_argument("--gpus", type=int, default=None)
     queue.add_argument("--max-failures", type=int, default=2)
@@ -157,6 +159,11 @@ def main(argv=None):
             raise SystemExit(130)
     elif args.action == "retry-failed":
         print(f"cleared {leases.clear_failures()} failure record(s)")
+    elif args.action == "restart-failed":
+        n = leases.restart_failures(Path(__file__).resolve().parents[2])
+        print(f"STOPPED tasks at this start: {n['new_code']} tried again (newer code), {n['retried']} tried again "
+              f"(same code, at most 2 times), {n['kept']} left STOPPED (same code failed again after 2 restarts: "
+              "fix the cause, then `bash scripts/run.sh retry-failed`)")
     else:
         from . import status as screen
         screen.COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"

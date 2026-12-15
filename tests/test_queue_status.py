@@ -181,3 +181,53 @@ def test_model_download_wait_is_not_a_failure(tmp_path, monkeypatch):
              % str(tmp_path / "hub" / "models--Org--Model-7B"))
     assert models.download("Org/Model-7B", log=lambda m: None, tick=0.1, child_code=child) == "abc"
     assert json.loads((tmp_path / "pins.json").read_text())["model_revisions"]["Org/Model-7B"] == "abc"
+
+
+def test_restart_failures_is_bounded(tmp_path):
+    """12-16: a node start gives a STOPPED task a fresh budget after newer code or at most twice under the same code
+    (12-09..12-15: every start deleted all records and the same tasks failed again for six days)."""
+    import json, subprocess
+    from sdrl.grid import task
+    from sdrl.lease import Leases
+    repo = tmp_path / "repo"; repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                    capture_output=True, text=True, check=True).stdout.strip()
+    git("init", "-q"); (repo / "f").write_text("1"); git("add", "f"); git("commit", "-qm", "one")
+    old = git("rev-parse", "--short", "HEAD")
+    (repo / "f").write_text("2"); git("commit", "-qam", "two")
+    new = git("rev-parse", "--short", "HEAD")
+    runs = tmp_path / "runs"
+    t, once = task("a/b", "x", "eval"), task("a/c", "x", "eval")
+
+    a = Leases(runs, worker="a"); a.code = new
+    for _ in range(2):
+        a.record_failure(t, RuntimeError("same bug"))
+    a.record_failure(once, RuntimeError("first failure"))
+    assert a.failed(t) and not a.failed(once)
+    # same code: two restarts allowed, the third leaves it STOPPED; a task that failed once is left alone
+    for k in (1, 2):
+        assert a.restart_failures(repo) == {"new_code": 0, "retried": 1, "kept": 0}
+        assert not a.failed(t) and a.failure_count(once) == 1
+        rec = json.loads(a.failure_path(t).read_text())
+        assert rec["resets"] == k and "same bug" in rec["error"]
+        for _ in range(2):
+            a.record_failure(t, RuntimeError("same bug"))
+        assert a.failed(t) and json.loads(a.failure_path(t).read_text())["resets"] == k
+    assert a.restart_failures(repo) == {"new_code": 0, "retried": 0, "kept": 1} and a.failed(t)
+    # an older checkout does not clear a record written by newer code (nodes on mixed versions)
+    stale = Leases(runs, worker="s"); stale.code = old
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", old], check=True)
+    assert stale.restart_failures(repo)["new_code"] == 0 and stale.failed(t)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-"], check=True)
+    # newer code than the record: tried again, record gone
+    b = Leases(runs, worker="b"); b.code = old
+    u = task("a/d", "x", "eval")
+    for _ in range(2):
+        b.record_failure(u, RuntimeError("fixed later"))
+    assert a.restart_failures(repo)["new_code"] == 1 and not a.failed(u) and not a.failure_path(u).exists()
+    # a record from before this rule (no code version): cleared once
+    v = task("a/e", "x", "eval")
+    a.failure_path(v).write_text(json.dumps({"task": v["id"], "pair": v["pair"], "count": 2, "error": "old"}))
+    assert a.restart_failures(repo)["new_code"] == 1 and not a.failed(v)
+    # a person clears everything
+    assert a.failed(t) and a.clear_failures() >= 1 and not a.failed(t)

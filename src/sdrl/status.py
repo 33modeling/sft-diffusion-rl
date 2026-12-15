@@ -276,7 +276,7 @@ def task_model(ctx, leases=None, *, now=None, log_dir=None):
                 r["state"], r["why"] = "retrying", (f"its node went silent {age_text(h['age'])} ago; "
                                                      "the next free node resumes it from its last checkpoint")
                 r["host"] = short_host(h.get("worker"))
-            elif f is not None:
+            elif f is not None and f.get("count", 0) > 0:
                 lines = [x.strip() for x in str(f.get("error", "")).splitlines() if x.strip()]
                 r["state"], r["why"] = "retrying", (f"failed {f.get('count')} of {max_failures} so far · last error: "
                                                      f"{lines[-1][:200] if lines else '?'}")

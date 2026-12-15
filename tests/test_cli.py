@@ -15,7 +15,7 @@ def test_compile_and_cli(tmp_path, capsys):
     config = tmp_path / "c.json"
     config.write_text(json.dumps({"paths": {"runs": str(tmp_path / "runs")}}))
     configs = f"{ROOT / 'configs' / 'main.json'},{ROOT / 'configs' / 'h100.json'},{config}"
-    for argv in (["queue", "status"], ["queue", "status", "--all-nodes"], ["queue", "dry-run"], ["queue", "retry-failed"],
+    for argv in (["queue", "status"], ["queue", "status", "--all-nodes"], ["queue", "dry-run"], ["queue", "retry-failed"], ["queue", "restart-failed"],
                  ["prompts"], ["report", "--out", str(tmp_path / "r.txt")]):
         main(["--config", configs, "--root", str(ROOT), *argv])
     out = capsys.readouterr().out

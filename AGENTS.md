@@ -64,10 +64,12 @@ only in the report and `runs/analysis/analysis.json`; `status` shows progress on
     bash scripts/run.sh                                                    # start this node's workers
     bash scripts/run.sh status [--full] [--watch [SECONDS]] [--all-nodes]  # the screen of section 3
     bash scripts/run.sh report                                             # write one text file, print its path
+    bash scripts/run.sh retry-failed                                       # humans only: clear every failure record
 
 - `bash scripts/run.sh` stays in the foreground until the queue is done or it is interrupted. In order it: removes
-  `runs/STOP`; runs setup if this code version has not been set up; **deletes every failure record** (so STOPPED tasks
-  run again); starts model downloads in the background; starts one worker per GPU of this node, without checking
+  `runs/STOP`; runs setup if this code version has not been set up; gives STOPPED tasks a fresh failure budget
+  **only** when this checkout is newer than the code that failed, or at most twice under the same code (it prints
+  how many were tried again and how many stay STOPPED); starts model downloads in the background; starts one worker per GPU of this node, without checking
   whether workers already run here or a GPU is in use; at the end prints status and writes the report. Interrupting
   it (Ctrl-C or TERM to this script) stops this node's workers; their tasks resume later from the last checkpoint.
 - `status` only displays. `--full` adds every detail section (`--all-nodes` then also lists gone workers). `--watch`
@@ -167,8 +169,10 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
      their checkpoints.
    - R2. `status --full` on this node prints `WARNING <task>: no progress record for ... and this node's GPUs are
      idle (hung? ...)`. Without that WARNING a `hung` task may only be slow: wait and report.
-   - R3. Tasks are STOPPED and the human has told you the cause is fixed. Run `report` first and keep its path,
-     because the start deletes the failure records. If the same error returns after one restart, stop and report.
+   - R3. Tasks are STOPPED and the human has told you the cause is fixed. Run `report` first and keep its path
+     (a start can reset failure records). Never run `retry-failed` yourself: it clears every record, and repeated
+     clearing is what kept two failing tasks rerunning for six days (12-09 to 12-15). If a task is STOPPED again
+     after the start, stop and report.
 3. Leave to the queue: a first failure (retried, on another worker when one is live); a dead node (its tasks are
    taken over after 15 min); log lines `WAIT` (under 30 GB free disk, or a model download) and `LOST`: not failures.
 

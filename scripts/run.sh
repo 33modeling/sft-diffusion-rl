@@ -4,8 +4,11 @@
 #                                        workers on every GPU of this node until the queue is done, then the report.
 #                                        Run it on each of the 4 nodes; they share the queue through $WORK. Ctrl-C
 #                                        stops this node's workers and releases their tasks (another node or a
-#                                        restart resumes them from their last checkpoint). Starting it clears the
-#                                        failure records, so STOPPED tasks are tried again after a fix.
+#                                        restart resumes them from their last checkpoint). At a start, STOPPED
+#                                        tasks are tried again when this checkout is newer than the code that failed
+#                                        (a fix may be in), or at most twice under the same code; after that they stay
+#                                        STOPPED, so nodes that restart often cannot rerun a failing task without end.
+#   bash scripts/run.sh retry-failed     a person, after fixing the cause: clear every failure record
 #   bash scripts/run.sh status [--full] [--watch [s]] [--all-nodes]   needs attention, nodes line, stage table, summary box
 #                                        last; --full adds time left (KST), stages, unfinished tasks by what
 #                                        happens next, generators, study x seed x condition grid, nodes (V8 layout)
@@ -234,11 +237,14 @@ case "$ACTION" in
   report)
     [ -n "$(python_path)" ] || { echo "setup has not run yet: bash scripts/run.sh" >&2; exit 1; }
     report ;;
+  retry-failed)
+    [ -n "$(python_path)" ] || { echo "setup has not run yet: bash scripts/run.sh" >&2; exit 1; }
+    queue_cmd retry-failed ;;
   all)
-    [ $# -le 1 ] || { echo "usage: bash scripts/run.sh [status [--watch [s]] | report]" >&2; exit 2; }
+    [ $# -le 1 ] || { echo "usage: bash scripts/run.sh [status [--watch [s]] | report | retry-failed]" >&2; exit 2; }
     rm -f runs/STOP
     setup
-    queue_cmd retry-failed
+    queue_cmd restart-failed
     prefetch
     log "queue (config $CONFIG)"
     run_workers || true

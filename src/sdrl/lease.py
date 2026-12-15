@@ -6,7 +6,8 @@ network file systems. Its owner.json names the worker (host, GPU, pid); a heartb
 removes it and may take the task (the task then resumes from its latest.pt where the executor supports it).
 
 Failures: runs/.failures/<key>.json counts the exceptions of a task. After `max_failures` the task is skipped by
-every worker until the file is deleted (`sdrl queue retry-failed`).
+every worker (STOPPED) until it gets a fresh failure budget: `sdrl queue retry-failed` (a person; deletes every
+record) or `sdrl queue restart-failed` (run.sh when it starts; bounded, see Leases.restart_failures).
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 import threading
 import time
 import traceback
@@ -201,12 +203,62 @@ class Leases:
         count = self.failure_count(t) + 1
         workers = list(dict.fromkeys(self.failure_workers(t) + [self.worker]))
         text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+        try:
+            resets = int(json.loads(path.read_text()).get("resets", 0))
+        except (OSError, ValueError):
+            resets = 0
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps({"task": t["id"], "pair": t["pair"], "count": count, "worker": self.worker,
-                                   "workers": workers,
+                                   "workers": workers, "code": getattr(self, "code", None), "resets": resets,
                                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "error": text[-4000:]}, indent=1))
         os.replace(tmp, path)
         return count
+
+    def restart_failures(self, root=None, max_resets=2):
+        """What run.sh does when it starts. 12-09..12-15 on the cluster: two code bugs stopped tasks, every node
+        start deleted all failure records, and with nodes restarting all the time the same tasks failed again and
+        again (about 5,700 worker starts, no finished task for six days). So a start no longer deletes everything.
+        A STOPPED task (failed `max_failures` times) gets a fresh failure budget only when
+          - this checkout is newer than the code that recorded the failure (a fix may be in): record deleted, or
+          - the record has no code version (written before this rule): record deleted, once, or
+          - it was reset fewer than `max_resets` times under the same code: count back to 0, history kept.
+        Otherwise it stays STOPPED until a person runs `retry-failed`. Tasks that failed fewer than `max_failures`
+        times are left alone (workers retry them anyway). Returns the three counts."""
+        current = getattr(self, "code", None)
+        out = {"new_code": 0, "retried": 0, "kept": 0}
+        for path in sorted(self.failures.glob("*.json")):
+            try:
+                rec = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if int(rec.get("count", 0)) < self.max_failures:
+                continue
+            code = rec.get("code")
+            if code is None or (current and code != current and self._is_ancestor(root, code)):
+                path.unlink(missing_ok=True)
+                out["new_code"] += 1
+            elif int(rec.get("resets", 0)) < max_resets:
+                rec["resets"] = int(rec.get("resets", 0)) + 1
+                rec["count"] = 0
+                rec["reset_time"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+                tmp = path.with_suffix(f".{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(rec, indent=1))
+                os.replace(tmp, path)
+                out["retried"] += 1
+            else:
+                out["kept"] += 1
+        return out
+
+    @staticmethod
+    def _is_ancestor(root, code):
+        """True when commit `code` is an ancestor of this checkout's HEAD (this checkout is the newer code)."""
+        if not root or not code or " " in code:
+            return False
+        try:
+            return subprocess.run(["git", "-c", "safe.directory=*", "-C", str(root), "merge-base", "--is-ancestor",
+                                   code, "HEAD"], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def clear_failures(self):
         removed = 0
