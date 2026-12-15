@@ -5,7 +5,9 @@
     ┃ LEFT 312 of 1,664   RUNNING 24   DONE 1,352   FAILED 2   WAITING 286
     ┃ finish 12-06 03:10–05:40 KST (in 18–20 h) · 3 nodes, 24 GPUs working
 
-LEFT = total - done; FAILED = failed/stopped tasks that need a person or a retry; WAITING = LEFT - RUNNING - FAILED
+RUNNING counts experiments with one of their own tasks on a GPU; shared preparation running is shown next to it
+('RUNNING 0 + 64 preparation tasks', box key 'prep'), never folded into the experiment count (12-15: a pilot that
+every experiment waits on made all 139 experiments RUNNING). LEFT = total - done; FAILED = failed/stopped tasks that need a person or a retry; WAITING = LEFT - RUNNING - FAILED
 (ready + blocked), so LEFT = RUNNING + FAILED + WAITING exactly. The total row of the stage table equals the box
 (check_table prints a red line otherwise). Display only: standard library, reads nothing, writes nothing.
 """
@@ -34,32 +36,6 @@ def counts(total, done, running, failed):
     total, done, running, failed = (int(x) for x in (total, done, running, failed))
     left = total - done
     return dict(total=total, done=done, running=running, failed=failed, left=left, waiting=left - running - failed)
-
-
-def working_on(owner, records):
-    """Experiments with work on a GPU now: {experiment key} for owner = {task id: experiment key} and records =
-    [{"id", "state", "deps"}]. An experiment counts as RUNNING when one of its own tasks runs, or when a running task
-    is upstream of one of its unfinished tasks through unfinished tasks (shared preparation it waits on: teacher
-    targets, generation, pilot, judging). Without this a screen whose nodes all run preparation said RUNNING 0
-    (12-15). One pass from all running tasks along the reverse dependencies."""
-    state = {r["id"]: r["state"] for r in records}
-    down = {}
-    for r in records:
-        if r["state"] == "done":
-            continue
-        for d in r.get("deps") or ():
-            down.setdefault(d, []).append(r["id"])
-    stack = [r["id"] for r in records if r["state"] == "running"]
-    seen, out = set(stack), set()
-    while stack:
-        i = stack.pop()
-        if i in owner:
-            out.add(owner[i])
-        for j in down.get(i, ()):
-            if j not in seen and state.get(j) != "done":
-                seen.add(j)
-                stack.append(j)
-    return out
 
 
 def add(rows):
@@ -101,7 +77,8 @@ def box_lines(c, now, lo=None, hi=None, nodes=0, gpus=None, start='', report='',
     bar = paint('┃', 'bold', color)
     failed = paint(f"FAILED {num(c['failed'])}", 'failed' if c['failed'] else 'dim', color)
     first = (f"{bar} " + paint(f"LEFT {num(c['left'])} of {num(c['total'])}", 'left', color) + "   "
-             + paint(f"RUNNING {num(c['running'])}", 'running', color) + "   "
+             + paint(f"RUNNING {num(c['running'])}" + (f" + {num(c['prep'])} preparation tasks" if c.get('prep') else ''),
+                     'running', color) + "   "
              + paint(f"DONE {num(c['done'])}", 'done', color) + f"   {failed}   "
              + paint(f"WAITING {num(c['waiting'])}", 'bold', color))
     if c['total'] and not c['left']:
@@ -110,7 +87,7 @@ def box_lines(c, now, lo=None, hi=None, nodes=0, gpus=None, start='', report='',
                        'ok', color)
     elif not c['total']:
         second = paint(f"no task found (queue empty or not readable here) · start: {start}", 'bad', color)
-    elif not c['running'] and not nodes:
+    elif not c['running'] and not c.get('prep') and not nodes:
         second = paint(f"no node is working · start: {start}", 'bad', color)
     else:
         fin = (f"finish {when(lo, hi, now)} KST ({in_text(lo, hi)})" if lo is not None and hi is not None

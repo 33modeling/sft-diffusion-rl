@@ -38,7 +38,7 @@ def test_compact_status(tmp_path):
     assert lines[0].startswith("sft-diffusion-rl status · code ")
     assert lines[1] == "counts: one = one experiment run"
     assert lines[2] == "preparation (shared tasks, not experiments): 6 of 9 done, 2 running"
-    assert lines[-2] == "┃ LEFT 4 of 5   RUNNING 1   DONE 1   FAILED 1   WAITING 2"
+    assert lines[-2] == "┃ LEFT 4 of 5   RUNNING 1 + 2 preparation tasks   DONE 1   FAILED 1   WAITING 2"
     assert lines[-1].endswith("· 1 node, 4 GPUs working")
     assert " nodes 1 working · 1 idle (n02)" in lines
     assert "   n01   3 tasks running: 2 preparation (generation), 1 qwen2.5-1.5b math (RL)" in lines
@@ -51,9 +51,10 @@ def test_compact_status(tmp_path):
     assert "   sft/olmo-2-0425-1b/gsm8k/B/s22 · n02 · STOPPED · CUDA out of memory" in lines
 
 
-def test_compact_status_counts_experiments_waiting_on_running_preparation(tmp_path):
-    """12-15: nodes ran generation and the box said RUNNING 0. An experiment whose unfinished tasks wait (through
-    unfinished tasks) on running preparation counts as RUNNING; one waiting on nothing running does not."""
+def test_compact_status_shows_running_preparation_next_to_running(tmp_path):
+    """12-15: nodes ran only shared preparation. First fix counted every experiment downstream of it as RUNNING
+    (139 of 139 with a pilot everything waits on); now RUNNING counts experiments with their own task on a GPU and
+    the preparation tasks running stand next to it."""
     def rec(tid, block, state, deps=(), host=None):
         return {"id": tid, "block": block, "state": state, "host": host, "why": None, "gpus": 1, "deps": list(deps)}
     recs = [rec("gen/diffusion/math/g1/shard000", "generate", "running", host="n01"),
@@ -66,7 +67,8 @@ def test_compact_status_counts_experiments_waiting_on_running_preparation(tmp_pa
              "workers": [{"host": "n01", "state": "running", "age": 5, "gpus": 4}]}
     lines = st.compact(model, root=tmp_path, width=150).splitlines()
     assert lines[2] == "preparation (shared tasks, not experiments): 0 of 3 done, 1 running"
-    assert lines[-2] == "┃ LEFT 3 of 3   RUNNING 2   DONE 0   FAILED 0   WAITING 1", lines[-2]
+    assert lines[-2] == "┃ LEFT 3 of 3   RUNNING 0 + 1 preparation tasks   DONE 0   FAILED 0   WAITING 3", lines[-2]
+    assert "no node is working" not in lines[-1]
 
 
 def test_compact_status_shows_speed_and_stuck(tmp_path):

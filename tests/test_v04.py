@@ -353,3 +353,45 @@ def test_prereg_v04_registered():
     for path, digest in v["files_sha256"].items():
         assert sha256_file(ROOT / path) == digest, path
     assert set(v["hypotheses"]) == {"H9", "H10a", "H10b"}
+
+
+def test_decode_leaves_out_ids_outside_the_tokenizer():
+    """12-15 cluster: Dream's padded output rows gave an id the tokenizer has no token for; decode failed with
+    'sequence item N: expected str instance, NoneType found'. Such ids are left out."""
+    from types import SimpleNamespace
+    from sdrl.runtime import Base
+
+    class Tok:
+        def __len__(self):
+            return 10
+
+        def decode(self, ids, skip_special_tokens=True):
+            return "".join("ab"[i % 2] if i < 10 else None for i in ids)
+    rt = SimpleNamespace(stop_ids=[9], fill_id=8, pad_id=7, tokenizer=Tok())
+    assert Base.decode(rt, [0, 1, 12, 151700, 9, 0]) == "aba"
+
+
+def test_ar_sampling_halves_the_batch_on_out_of_memory_with_the_same_responses(tiny):
+    """12-15 cluster: gen/ar shard181 stopped on CUDA out of memory. A batch that does not fit is halved and the
+    same rows run again; every row draws with its own generator, so the responses equal those of the full batch."""
+    import torch
+    from sdrl.runtime import load
+    rt = load("ar", tiny["ar"], CPU, lora_cfg=None, adapter_seed=1, chat=True, task="gsm8k")
+    prompts = [rt.encode(f"Q: {k}+{k}?") for k in range(6)]
+    seeds = list(range(11, 17))
+    want = rt.sample(prompts, seeds, max_new=6, temperature=1.0, batch_seqs=6)
+    real, seen = rt.model.forward, []
+
+    def forward(*a, **kw):
+        b = kw["input_ids"].shape[0]
+        seen.append(b)
+        if b > 2 and kw["input_ids"].shape[1] > 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (test)")
+        return real(*a, **kw)
+    rt.model.forward = forward
+    try:
+        got = rt.sample(prompts, seeds, max_new=6, temperature=1.0, batch_seqs=6)
+    finally:
+        rt.model.forward = real
+    assert [g["response_ids"] for g in got] == [w["response_ids"] for w in want]
+    assert seen[:2] == [6, 3] and 1 in seen and max(seen[1:]) <= 3

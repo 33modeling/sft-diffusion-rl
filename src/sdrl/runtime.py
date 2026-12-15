@@ -107,7 +107,12 @@ class Base:
         """Text of ids without end/pad tokens. Dream's tokenizer does not treat <|im_end|> as special, so
         skip_special_tokens alone left it in Dream texts (real-weight smoke) and from there in the SFT targets."""
         drop = set(self.stop_ids) | {self.fill_id, self.pad_id}
-        return self.tokenizer.decode([t for t in ids if t not in drop], skip_special_tokens=True)
+        # 12-15 cluster: Dream's output rows (padded vocabulary) outnumber the tokenizer's ids; sampling at T 1.2
+        # drew such an id and decode failed ('sequence item N: expected str instance, NoneType found'). Those ids
+        # have no text; they are left out.
+        size = len(self.tokenizer) if hasattr(self.tokenizer, "__len__") else None
+        return self.tokenizer.decode([t for t in ids if t not in drop and (size is None or 0 <= t < size)],
+                                     skip_special_tokens=True)
 
     def prompt_ids(self, problem, earlier=None, strategy=None):
         if strategy is not None:   # sft-diffusion-v0.4 strategy prompting (prompts.STRATEGIES)
@@ -181,63 +186,80 @@ class ARRuntime(Base):
         order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
         if prompts:
             batch_seqs = kv_batch_cap(network, device, max(map(len, prompts)) + max_new, batch_seqs)
-        for start in range(0, len(order), batch_seqs):
+        start = 0
+        while start < len(order):
             chunk = order[start:start + batch_seqs]
-            rows = [prompts[i] for i in chunk]
-            width = max(map(len, rows))
-            ids = torch.tensor([[self.pad_id] * (width - len(p)) + list(p) for p in rows], device=device)
-            mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in rows], device=device)
-            position = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
-            generators = []
-            for i in chunk:
-                g = torch.Generator(device=device)
-                g.manual_seed(int(seeds[i]) % (2 ** 63))
-                generators.append(g)
-            cache = DynamicCache()
-            logits = network(input_ids=ids, attention_mask=mask, position_ids=position, past_key_values=cache,
-                             use_cache=True, logits_to_keep=1).logits[:, -1].float()
-            alive = list(range(len(chunk)))
-            responses = [[] for _ in chunk]
-            finished = [False] * len(chunk)
-            following = position[:, -1] + 1
-            for position_k in range(max_new):
-                if not torch.isfinite(logits).all():
-                    raise RuntimeError("nonfinite logits during sampling")
-                if self.track_entropy:
-                    logp = logits.log_softmax(-1)
-                    entropy_sum += float(-(logp.exp() * logp).sum())
-                    entropy_tokens += logits.shape[0]
-                    for r, h in zip(alive, (-(logp.exp() * logp)).sum(-1).tolist()):
-                        row_entropy[chunk[r]] += h
-                token = draw_tokens(logits, [generators[r] for r in alive],
-                                    early_temperature if position_k < early_tokens else temperature, top_p)
-                keep = []
-                for k, (r, t) in enumerate(zip(alive, token.tolist())):
-                    responses[r].append(t)
-                    if t in stops:
-                        finished[r] = True
-                        continue
-                    if len(responses[r]) >= max_new:
-                        continue
-                    keep.append(k)
-                if not keep:
-                    break
-                if len(keep) < len(alive):
-                    index = torch.tensor(keep, device=device)
-                    cache.batch_select_indices(index)
-                    mask, token, following = mask[index], token[index], following[index]
-                    alive = [alive[k] for k in keep]
-                mask = torch.cat([mask, torch.ones(len(alive), 1, dtype=mask.dtype, device=device)], 1)
-                logits = network(input_ids=token[:, None], attention_mask=mask, position_ids=following[:, None],
-                                 past_key_values=cache, use_cache=True).logits[:, -1].float()
-                following = following + 1
-            del cache, logits
-            for k, i in enumerate(chunk):
-                out[i] = {"response_ids": responses[k], "finished": finished[k]}
-                if self.track_entropy:   # summed over the response's tokens (pooled again by the track reuse)
-                    out[i]["entropy_sum"] = row_entropy[i]
+            # 12-15 cluster: gen/ar shard181 stopped on CUDA out of memory. Each row draws with its own generator, so
+            # a smaller batch gives the same responses: on OOM the batch is halved and the same rows run again.
+            kept = (entropy_sum, entropy_tokens, [row_entropy[i] for i in chunk])
+            try:
+                rows = [prompts[i] for i in chunk]
+                width = max(map(len, rows))
+                ids = torch.tensor([[self.pad_id] * (width - len(p)) + list(p) for p in rows], device=device)
+                mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in rows], device=device)
+                position = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
+                generators = []
+                for i in chunk:
+                    g = torch.Generator(device=device)
+                    g.manual_seed(int(seeds[i]) % (2 ** 63))
+                    generators.append(g)
+                cache = DynamicCache()
+                logits = network(input_ids=ids, attention_mask=mask, position_ids=position, past_key_values=cache,
+                                 use_cache=True, logits_to_keep=1).logits[:, -1].float()
+                alive = list(range(len(chunk)))
+                responses = [[] for _ in chunk]
+                finished = [False] * len(chunk)
+                following = position[:, -1] + 1
+                for position_k in range(max_new):
+                    if not torch.isfinite(logits).all():
+                        raise RuntimeError("nonfinite logits during sampling")
+                    if self.track_entropy:
+                        logp = logits.log_softmax(-1)
+                        entropy_sum += float(-(logp.exp() * logp).sum())
+                        entropy_tokens += logits.shape[0]
+                        for r, h in zip(alive, (-(logp.exp() * logp)).sum(-1).tolist()):
+                            row_entropy[chunk[r]] += h
+                    token = draw_tokens(logits, [generators[r] for r in alive],
+                                        early_temperature if position_k < early_tokens else temperature, top_p)
+                    keep = []
+                    for k, (r, t) in enumerate(zip(alive, token.tolist())):
+                        responses[r].append(t)
+                        if t in stops:
+                            finished[r] = True
+                            continue
+                        if len(responses[r]) >= max_new:
+                            continue
+                        keep.append(k)
+                    if not keep:
+                        break
+                    if len(keep) < len(alive):
+                        index = torch.tensor(keep, device=device)
+                        cache.batch_select_indices(index)
+                        mask, token, following = mask[index], token[index], following[index]
+                        alive = [alive[k] for k in keep]
+                    mask = torch.cat([mask, torch.ones(len(alive), 1, dtype=mask.dtype, device=device)], 1)
+                    logits = network(input_ids=token[:, None], attention_mask=mask, position_ids=following[:, None],
+                                     past_key_values=cache, use_cache=True).logits[:, -1].float()
+                    following = following + 1
+                del cache, logits
+                for k, i in enumerate(chunk):
+                    out[i] = {"response_ids": responses[k], "finished": finished[k]}
+                    if self.track_entropy:   # summed over the response's tokens (pooled again by the track reuse)
+                        out[i]["entropy_sum"] = row_entropy[i]
+            except torch.cuda.OutOfMemoryError:
+                if batch_seqs == 1:
+                    raise
+                entropy_sum, entropy_tokens = kept[0], kept[1]
+                for i, v in zip(chunk, kept[2]):
+                    row_entropy[i] = v
+                cache = logits = None
+                torch.cuda.empty_cache()
+                batch_seqs = max(1, batch_seqs // 2)
+                print(f"AR sampling: CUDA out of memory, batch {len(chunk)} -> {batch_seqs}, same rows again", flush=True)
+                continue
             if self.on_batch is not None:
                 self.on_batch(start + len(chunk), len(order))
+            start += len(chunk)
         self.last_entropy = entropy_sum / entropy_tokens if entropy_tokens else None
         return out
 
