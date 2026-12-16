@@ -244,7 +244,11 @@ def analyze(ctx):
         out["postreg"] = postreg.analysis(ctx)
     except Exception as e:   # never breaks the report
         out["postreg"] = {"error": f"{type(e).__name__}: {e}"[:300]}
-    from . import v05
+    from . import v05, v06
+    try:   # sft-diffusion-v0.6 (registered 2026-12-16): its own section; an error here never breaks the report
+        out["v06"] = v06.analysis(ctx, values, alpha)
+    except Exception as e:
+        out["v06"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     try:   # sft-diffusion-v0.5 (registered 2026-12-16): its own section; an error here never breaks the report
         out["v05"] = v05.analysis(ctx, values, alpha)
         if out["v05"] is not None:
@@ -429,7 +433,9 @@ def intermediate(ctx):
     if v03.enabled(cfg):   # sft-diffusion-v0.3 long-RL runs: the same two series up to their last update
         for st, cond, seed, rid in v03.long_runs(cfg, ctx):
             out.append(run_record(ctx, st, cond, seed, rid, v03.long_updates(cfg), v03.long_steps(cfg), True))
-    from . import v05
+    from . import v05, v06
+    for st, cond, seed, rid in v06.rl_runs(cfg, ctx):   # sft-diffusion-v0.6: diversity contrasts
+        out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
     for st, cond, seed, rid in v05.rl_runs(cfg, ctx):   # sft-diffusion-v0.5: OLMo on MATH, student-level controls
         out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
     return out
@@ -720,7 +726,12 @@ def report_text(result):
     lines += v03.text(result.get("v03"))
     from . import postreg
     lines += postreg.text(result.get("postreg") if not (result.get("postreg") or {}).get("error") else None)
-    from . import v05
+    from . import v05, v06
+    r6 = result.get("v06")
+    if r6 and r6.get("error"):
+        lines += ["\n== sft-diffusion-v0.6", f"  analysis error: {r6['error']}"]
+    elif "v06" in result:
+        lines += v06.text(r6)
     r5 = result.get("v05")
     if r5 and r5.get("error"):
         lines += ["\n== sft-diffusion-v0.5", f"  analysis error: {r5['error']}"]

@@ -45,6 +45,8 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           # Planned Diffusion follow-up (listed only after a trigger fired; docs/PLAN-planned-diffusion.md)
           ("pd-prep", "PD annotate+SFT", "tasks"), ("pd-pilot", "PD pilot", "tasks"),
           ("pd-generate", "PD generation", "tasks"), ("pd-students", "PD students", "tasks"),
+          # sft-diffusion-v0.6 (docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md)
+          ("v06-select", "v0.6 diversity data", "tasks"), ("v06-students", "v0.6 diversity runs", "tasks"),
           # sft-diffusion-v0.4 (docs/DESIGN-v0.4.md): frontier pilot, then RL only when H9 holds
           ("v04-pilot", "v0.4 frontier pilot", "tasks"), ("v04-generate", "v0.4 generation", "tasks"),
           ("v04-students", "v0.4 students", "tasks"),
@@ -1293,12 +1295,14 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "v05-cross": "v0.5 judge Dream against AR solutions of the same problem",
               "v05-pilot": "v0.5 pilot (left-to-right Dream, AR rationale, AR approach list)",
               "v05-olmo": "v0.5 OLMo student on MATH", "v05-generate": "v0.5 generation for the student controls",
-              "v05-students": "v0.5 student controls"}
+              "v05-students": "v0.5 student controls",
+              "v06-select": "v0.6 group and select the added solutions (many / few approaches, mixtures)",
+              "v06-students": "v0.6 students: does diversity help RL"}
 
 
 def _study(block):
     return "v0.3" if block.startswith("v03") else "v0.4" if block.startswith("v04") else \
-        "v0.5" if block.startswith("v05") else \
+        "v0.5" if block.startswith("v05") else "v0.6" if block.startswith("v06") else \
         "planned diffusion" if block.startswith("pd-") else "main study"
 
 
@@ -1340,7 +1344,7 @@ def speed_lines(model, running, width):
 
 
 
-EXP_RE = re.compile(r"^(?:(v03|v04|v05|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
 STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
 
 
@@ -1468,7 +1472,7 @@ def compact(model, *, root=None, width=None):
     groups = {}
     for x in exps:
         name = ("v0.3 " if x["study"] == "v0.3" else "v0.4 " if x["study"] == "v0.4" else
-                "v0.5 " if x["study"] == "v0.5" else
+                "v0.5 " if x["study"] == "v0.5" else "v0.6 " if x["study"] == "v0.6" else
                 "PD " if x["study"] == "planned diffusion" else "") + \
             f"{x['model']} {x['task']}"
         groups.setdefault((x["study"] != "main study", x["study"], name), []).append(x)

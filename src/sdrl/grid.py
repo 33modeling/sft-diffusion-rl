@@ -48,7 +48,9 @@ SOURCES = {"diffusion": "diffusion", "ar": "ar", "ar-div": "ar"}   # data source
 CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planned",   # B_PD: Planned Diffusion
                     "B_X": "path-dream", "S_X": "path-ar",   # sft-diffusion-v0.4 frontier choices (v04.py)
                     # sft-diffusion-v0.5 student-level controls (v05.py)
-                    "B_U": "plain-dream", "S_R": "rationale-ar", "S_V": "approach-ar"}
+                    "B_U": "plain-dream", "S_R": "rationale-ar", "S_V": "approach-ar",
+                    # sft-diffusion-v0.6 (v06.py): diversity contrast and supplement contrast
+                    "B_HI": "dream-wide", "B_LO": "dream-narrow", "M_D": "mix-dream", "M_A": "mix-ar"}
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -72,9 +74,11 @@ def load_config(path=None, overrides=None):
     cfg = read_json(default)
     # sft-diffusion-v0.5: its settings are a file of their own (configs/v05.json, section "v05" only), read right
     # after main.json, so configs/main.json stays as registered and every command keeps its --config value
-    added = default.with_name("v05.json")
-    if added.exists():
-        cfg = deep_update(cfg, {"v05": read_json(added)["v05"]})
+    # (v0.6 likewise: configs/v06.json, section "v06" only)
+    for name in ("v05", "v06"):
+        added = default.with_name(f"{name}.json")
+        if added.exists():
+            cfg = deep_update(cfg, {name: read_json(added)[name]})
     for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
         if part and Path(part).resolve() != default.resolve():
             cfg = deep_update(cfg, read_json(part))
@@ -443,6 +447,14 @@ def build_queue(ctx):
             out += planned_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("planned/queue-error", "pd-prep", "pd_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v0.6 (docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md, src/sdrl/v06.py, configs/v06.json):
+    # the diversity contrasts of the central claim, before the other additions. Same error rule as above.
+    try:
+        from .v06 import v06_tasks
+        out += v06_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v06/queue-error", "v06-select", "v06_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     # ---- sft-diffusion-v0.4 (docs/DESIGN-v0.4.md, src/sdrl/v04.py): after the main study and the Planned Diffusion
     # follow-up, before v0.3. Same error rule as above.
@@ -894,6 +906,11 @@ def v03_executors():
     return EXECUTORS
 
 
+def v06_executors():
+    from .v06 import EXECUTORS
+    return EXECUTORS
+
+
 def v05_executors():
     from .v05 import EXECUTORS
     return EXECUTORS
@@ -919,7 +936,8 @@ def execute(ctx, t):
            "select": run_select, "sft": run_sft, "grpo": run_grpo, "eval": run_eval, "track": run_track,
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
-           "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors()}[t["kind"]]
+           "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
+           **v06_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -1419,7 +1437,7 @@ def student_runtime(ctx, student, task_name, seed):
 
 def build_sft_plan(ctx, t, out, rt):
     p, cfg = t["params"], ctx.cfg
-    S, k = cfg["student_sft"], cfg["selection"]["k"]
+    S, k = cfg["student_sft"], int(p.get("k") or cfg["selection"]["k"])   # k: set only by v0.6 tasks
     ids, _ = ctx.pool(p["task"])
     problems = [ctx.dataset.problem(i) for i in ids]
     cond = p["condition"]

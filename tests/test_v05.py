@@ -34,7 +34,7 @@ def test_config_is_its_own_file_and_main_json_is_as_registered():
     assert sha256_file(ROOT / "configs" / "main.json") == pre["config_sha256"]["configs/main.json"]
     cfg = load_config()
     assert cfg["v05"] == read_json(ROOT / "configs" / "v05.json")["v05"]
-    assert {k: v for k, v in cfg.items() if k != "v05"} == main          # nothing else of the config changes
+    assert {k: v for k, v in cfg.items() if k not in ("v05", "v06")} == main          # nothing else of the config changes
     off = load_config(overrides={"v05": {"enabled": False}})
     assert off["v05"]["enabled"] is False
 
@@ -48,7 +48,7 @@ def test_queue_v05_last_and_everything_else_unchanged(ctx):
     v05 = [t for t in q if t["id"].startswith("v05/")]
     assert q[:len(base)] == base and q[len(base):] == v05                   # appended; nothing else changes
     assert not any(t["id"].startswith("v05/") for t in base)
-    assert len(base) - sum(t["id"].startswith(("v03/", "v04/")) for t in base) == 3150
+    assert len(base) - sum(t["id"].startswith(("v03/", "v04/", "v06/")) for t in base) == 3150
     ids = {t["id"] for t in q}
     assert len(ids) == len(q) and all(d in ids for t in v05 for d in t["deps"])
     assert {t["block"] for t in v05} == {"v05-cross", "v05-pilot", "v05-olmo"}     # the stage is not listed yet

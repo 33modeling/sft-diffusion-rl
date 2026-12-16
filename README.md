@@ -157,6 +157,17 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v0.6: does the diversity of the diffusion solutions help RL (registered 2026-12-16)
+
+docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md (Korean), settings in configs/v06.json. Listed after the main study
+and the Planned Diffusion follow-up, before v0.4 (same three commands); starts when the main selection of MATH is
+finished and generates nothing new. Study primary-diversity (the primary student, task, seeds, SFT, GRPO and
+evaluation). Diversity contrast: the judge groups the stored diffusion solutions of each problem; B_HI adds the four
+that cover the most approaches, B_LO the four that cover the fewest (H16, B_HI > B_LO after GRPO). Supplement
+contrast: two AR' solutions completed with two diffusion (M_D) or two plain-AR solutions (M_A) (H17, M_D > M_A).
+Holm over {H16, H17}. Recorded: the RL gain (pass@1 after GRPO minus before) of every primary and v0.6 condition.
+About 136 GPU-h (estimate). The manuscript calls the conditions B+, B-, M_D, M_A and the hypotheses H11, H12.
+
 ## Layout
 
     src/sdrl/   grid.py (task queue + executors), lease.py, models.py, status.py (copied/adapted from opdgrid),
@@ -165,8 +176,9 @@ held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, 
                 diffusion.py (masked-diffusion loss), dream_compat.py (incl. float64 draws), runtime.py,
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
                 analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions),
-                v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines)
-    configs/    main.json, v05.json (v0.5 settings, read after main.json), h100.json (pins), smoke.json (tiny
+                v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines),
+                v06.py (v0.6 diversity contrasts)
+    configs/    main.json, v05.json and v06.json (v0.5, v0.6 settings, read after main.json), h100.json (pins), smoke.json (tiny
                 settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)

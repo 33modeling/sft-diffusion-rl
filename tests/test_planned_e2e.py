@@ -47,7 +47,8 @@ def finished(tiny, tmp_path_factory):
     make_data(root)
     dream = make_dream(root / "dream", tiny["tokenizer"], seed=3, positions=2048)
     cfg = smoke_config({**tiny, "dream": dream}, root)
-    cfg = deep_update(cfg, {"planned": {"enabled": True, "task": "gsm8k", "max_new": 300, "plan_tokens": 24,
+    # v0.6 off: this fixture has one solution per approach, so no problem qualifies (tests/test_e2e_tiny.py runs it)
+    cfg = deep_update(cfg, {"v06": {"enabled": False}, "planned": {"enabled": True, "task": "gsm8k", "max_new": 300, "plan_tokens": 24,
                                         "batch": 8, "annotate": {"shard_problems": 4, "batch": 2},
                                         "pilot": {"plan_temperature": [1.0], "content_temperature": [0.2, 0.6]}}})
     ctx = Context(cfg, root=root)

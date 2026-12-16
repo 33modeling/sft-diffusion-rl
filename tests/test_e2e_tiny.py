@@ -70,13 +70,16 @@ def finished(tiny, tmp_path_factory):
                 r["verified"] = int(verified(r["text"], p["gold"], kw["task"]))
                 continue
             infill = "infill" in name
-            if r["j"] % 2 and not infill:
+            again = name == "diffusion" and r["j"] == 3     # v0.6: a second solution with the approach of sample 0
+            if r["j"] % 2 and not infill and not again:
                 continue
             if name == "ar" and int(p["id"].split(":")[-1]) % 3 == 0:
                 continue                           # plain AR: no correct sample on these problems
             same = name.startswith("pilot:dream-") and not infill
             # infilling: every sample correct with its own approach (4 > AR's 2: the infilling gate passes)
             r["text"] = correct_variants(p, 0 if same else (r["j"] if infill else r["j"] // 2))
+            if again:
+                r["text"] = "Again. " + correct_variants(p, 0)
             r["finished"] = True
             r["correct"] = score(r["text"], p["gold"])["correct"]
             r["verified"] = int(verified(r["text"], p["gold"], kw["task"]))
@@ -206,7 +209,9 @@ def test_intermediate_records_exported(finished):
     assert {r["condition"] for r in path_} == {"B", "C′", "D", "B_X", "S_X"}
     v05 = [r for r in recs if r["study"] in ("primary-control", "rep-olmo-math")]   # v0.5 (test_v05_controls_...)
     assert len(v05) == 10 + 8
-    assert len(recs) == len(main) + len(long) + len(path_) + len(v05)
+    v06 = [r for r in recs if r["study"] == "primary-diversity"]   # v0.6 (test_v06_diversity_contrasts)
+    assert len(v06) == 4 * 2
+    assert len(recs) == len(main) + len(long) + len(path_) + len(v05) + len(v06)
     for r in recs:
         n = 5 if r["study"] == "primary-long" else updates
         assert r["grpo"] == "complete" and r["updates"] == n
@@ -219,7 +224,7 @@ def test_intermediate_records_exported(finished):
     rows = read_jsonl(path.with_name("intermediate.jsonl"))
     assert {r["series"] for r in rows} == {TRAIN_SERIES, HELDOUT_SERIES}
     assert all(r["status"] == "measured" for r in rows)
-    assert len(rows) == (len(main) + len(path_) + len(v05)) * (updates + 3) + len(long) * (5 + 5)
+    assert len(rows) == (len(main) + len(path_) + len(v05) + len(v06)) * (updates + 3) + len(long) * (5 + 5)
     held = [r for r in rows if r["series"] == HELDOUT_SERIES]
     assert all("pass@1" in r and "reward_mean" not in r for r in held)
 
@@ -439,3 +444,52 @@ def test_on_a_finished_tiny_run_every_judge_task_has_its_share(finished):
     assert all(0.0 <= s <= 1.0 for s in shares)
     assert "error" not in (p["split_half"] or {})
     assert "== post-registration analyses" in report_text(result)
+
+
+def test_v06_diversity_contrasts(finished):
+    """sft-diffusion-v0.6 (src/sdrl/v06.py): the judge groups the stored diffusion solutions, B_HI covers more of the
+    groups than B_LO with the same number of solutions on the same problems, M_D and M_A share their AR' solutions,
+    the four conditions train with matched updates and tracking, and the report has the section."""
+    from sdrl.analysis import report_text, write_analysis
+    from sdrl.grid import grpo_id
+    from sdrl.util import read_json
+    from sdrl.v06 import CONDITIONS, study
+    ctx, tasks, *_ = finished
+    root, k = ctx.runs / "sdrl", ctx.cfg["v06"]["k"]
+    main = read_json(root / "select/gsm8k/g1/selected.json")
+    c = ctx.complete("v06/select/contrast/gsm8k/g1")
+    data = read_json(root / "v06/select/contrast/gsm8k/g1/selected.json")
+    assert c["problems"] == len(data["intersection"]) > 0 and set(data["intersection"]) <= set(main["intersection"])
+    assert c["approaches"]["B_HI"] > c["approaches"]["B_LO"]
+    for pid in data["intersection"]:
+        x = data["selected"][pid]
+        assert {s: len(v) for s, v in x.items()} == {"dream-wide": k, "dream-narrow": k}
+    s = ctx.complete("v06/select/supplement/gsm8k/g1")
+    mix = read_json(root / "v06/select/supplement/gsm8k/g1/selected.json")
+    assert mix["intersection"] == main["intersection"]
+    for pid in mix["intersection"]:
+        x, m = mix["selected"][pid], main["selected"][pid]
+        assert x["mix-dream"][0] == x["mix-ar"][0] == m["ar-div"][0] and len(x["mix-dream"]) == len(x["mix-ar"]) == k
+        assert x["mix-dream"][1] == m["diffusion"][0] and x["mix-ar"][1] == m["ar"][0]
+    v = s["coverage"]
+    assert v["ar-div or diffusion"] >= v["solved"]["ar-div"] and v["pool"] == len(ctx.pool("gsm8k")[0])
+    st = study(ctx.cfg)
+    for seed in st["seeds"]:
+        for pair in (("B_HI", "B_LO"), ("M_D", "M_A")):
+            ups = [ctx.complete("v06/" + grpo_id(st, cond, seed).replace("grpo/", "sft/", 1))["updates"] for cond in pair]
+            assert ups[0] == ups[1]
+        for cond in CONDITIONS:
+            rid = "v06/" + grpo_id(st, cond, seed)
+            assert ctx.complete(rid)["train_rewards"] and ctx.complete(rid + "/track")["snapshots"]
+    _, result = write_analysis(ctx)
+    r = result["v06"]
+    assert "error" not in r, r
+    assert r["tests"]["H16"]["comparison"] == "B_HI - B_LO" and r["tests"]["H17"]["comparison"] == "M_D - M_A"
+    assert r["supplement_check"]["approaches"].keys() == {"M_D", "M_A"}
+    d = r["sft_data"]
+    assert d["B_HI"]["updates"] == d["B_LO"]["updates"] and d["M_D"]["target_tokens"] > 0 and d["M_A"]["runs"] == 2
+    assert set(r["rl_gain"]["per_seed"]) >= {"B_HI", "B_LO", "M_D", "M_A", "primary B"}
+    text = report_text(result)
+    for part in ("sft-diffusion-v0.6", "H16 pass@1 GRPO B_HI-B_LO", "H17 pass@1 GRPO M_D-M_A", "gain B_HI - B_LO",
+                 "check: approaches added"):
+        assert part in text, part

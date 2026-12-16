@@ -1,0 +1,13 @@
+{
+ "v06": {
+  "note": "sft-diffusion-v0.6 (registered 2026-12-16 before any v0.6 run; docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md, configs/prereg.json v06, src/sdrl/v06.py). Read by grid.load_config after configs/main.json and configs/v05.json, which are unchanged. Does the diversity of the diffusion solutions help RL: the same diffusion source with many against few approaches per problem (H16), and AR' solutions completed with diffusion against plain-AR solutions (H17). No new generation. Every task of the main study, the Planned Diffusion follow-up, v0.3, v0.4 and v0.5 is unchanged.",
+  "enabled": true,
+  "task": "math",
+  "alpha": 0.05,
+  "main_study": "primary",
+  "study": "primary-diversity",
+  "k": 4,
+  "judge": {"shard_problems": 500, "pairs_per_problem": 40},
+  "supplement": {"base": "ar-div", "from_base": 2, "check_problems": 300, "check_seed": 20261216}
+ }
+}

@@ -44,10 +44,14 @@ passes if the Dream choice has more approaches than AR′ (`runs/sdrl/pilot/deci
 the Dream pilot once more with answer-conditioned infilling; if that fails too, the main study still runs and the
 outcome is recorded as negative. The code decides; you only read the file.
 
-**Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.4, v0.3, v0.5):
+**Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.6,
+v0.4, v0.3, v0.5):
 - Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
   Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
   evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
+- v0.6 (`docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md`; ids `v06/...`; always listed, waits for `select/math/g1`):
+  32 experiments on stored solutions (conditions `B_HI`, `B_LO`, `M_D`, `M_A`; screen row `v0.6 ...`) that test whether
+  the diversity of the diffusion solutions helps RL (H16, H17).
 - v0.4 (`docs/DESIGN-v0.4.md`; ids `v04/...`; always listed): a pilot of perturbed Dream decoding against AR; an RL
   stage (conditions `B_X`, `S_X`) follows only if its hypothesis H9 holds (`runs/sdrl/v04/decision.json`).
 - v0.3 (`docs/DESIGN-v0.3.md`; ids `v03/...`; always listed, last): GRPO to 600 updates for A, B, Cp, D of the

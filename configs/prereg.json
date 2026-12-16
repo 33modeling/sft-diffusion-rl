@@ -90,7 +90,8 @@
   "2026-12-08 addition while the main study runs (sft-diffusion-v0.3; no student result existed outside the cluster and none was looked at): long RL to 600 updates for A, B, C', D (H7a, H7b), a second judge of another model family (H8, agreement, pilot rule re-run), base-student log-likelihood of each source's SFT data (descriptive). configs/main.json gains only the \"v03\" section, configs/h100.json only the microsoft/phi-4 pin (new sha256 above); every task of the main queue and of the Planned Diffusion follow-up is unchanged; the v0.3 tasks are listed last. Details: section v03, docs/DESIGN-v0.3.md, DESIGN.md Part 6.",
   "2026-12-15 addition while the main study runs (sft-diffusion-v0.4; no v0.4 task had run, no student result existed outside the cluster and none was looked at): a frontier pilot of perturbed Dream decoding against AR early temperature and AR strategy prompting, chosen on one half of the pilot problems and tested on the other (H9), and an RL stage only when H9 holds (H10a, H10b). configs/main.json gains only the \"v04\" section (new sha256 above); every task of the main queue, of the Planned Diffusion follow-up and of v0.3 is unchanged; the v0.4 tasks are listed after the main study and the follow-up, before v0.3. Details: section v04, docs/DESIGN-v0.4.md, DESIGN.md Part 7.",
   "2026-12-15 bug fix, no design change: decode leaves out ids the tokenizer has no token for (Dream's padded output rows sampled at T 1.2 failed pilot shards with a TypeError); AR sampling halves its batch on CUDA out of memory and runs the same rows again (rows draw with their own generators, responses unchanged; gen/ar shard181 had stopped); v04 hash of src/sdrl/runtime.py updated.",
-  "2026-12-16 addition while the main study runs (sft-diffusion-v0.5; no v0.5 task had run, no student result was looked at): cross-generator novelty on stored solutions (H11a, H11b), left-to-right decoding of the fine-tuned Dream and the unperturbed setting against the any-order choice (H12a, H12b), AR rationalization and AR approach lists in the AR family (H13), the OLMo student on MATH (replication), student-level controls only when H2 of the primary study is supported (H14, H15a, H15b), a power table. No registered file changes: the settings are the new file configs/v05.json; every task of the main queue, the Planned Diffusion follow-up, v0.3 and v0.4 is unchanged; the v0.5 tasks are listed last. Analysis additions that read stored outputs only: the pass@k list per seed, the approach count per seed at tracked updates and its own count. Details: section v05, docs/DESIGN-v0.5-additions-2026-12-16.md."
+  "2026-12-16 addition while the main study runs (sft-diffusion-v0.5; no v0.5 task had run, no student result was looked at): cross-generator novelty on stored solutions (H11a, H11b), left-to-right decoding of the fine-tuned Dream and the unperturbed setting against the any-order choice (H12a, H12b), AR rationalization and AR approach lists in the AR family (H13), the OLMo student on MATH (replication), student-level controls only when H2 of the primary study is supported (H14, H15a, H15b), a power table. No registered file changes: the settings are the new file configs/v05.json; every task of the main queue, the Planned Diffusion follow-up, v0.3 and v0.4 is unchanged; the v0.5 tasks are listed last. Analysis additions that read stored outputs only: the pass@k list per seed, the approach count per seed at tracked updates and its own count. Details: section v05, docs/DESIGN-v0.5-additions-2026-12-16.md.",
+  "2026-12-16 addition while the main study runs (sft-diffusion-v0.6; no v0.6 task had run, no student result was looked at): does the diversity of the diffusion solutions help RL: B_HI against B_LO (one source, many against few approaches, H16) and M_D against M_A (AR' solutions completed with diffusion or plain AR, H17), stored solutions only. docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md; configs/v06.json; src/sdrl/v06.py."
  ],
  "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
  "planned_diffusion": {
@@ -403,6 +404,55 @@
    "configs/v05.json": "949c923fe718a27046f03189df54a3e45ab17e9c3d76609c4ea74c4197aa66e5",
    "src/sdrl/v05.py": "4e13678e1e234990eb681fe394fbb095967d12682900dc4e139dc8e0b54a537d",
    "docs/DESIGN-v0.5-additions-2026-12-16.md": "f8d2923847ed7963af313f1e33d97a4282ff0e7485ef0d91f90ce80121954027"
+  }
+ },
+ "v06": {
+  "registered": "2026-12-16, sft-diffusion-v0.6, while the main study runs; before any v0.6 task ran; no pilot decision or student result was looked at",
+  "registered_before_any_v06_run": true,
+  "design": "docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md",
+  "code": "src/sdrl/v06.py; settings in configs/v06.json (read by grid.load_config after configs/main.json and configs/v05.json, which are unchanged)",
+  "scope": "hypotheses H1-H15, their conditions and every task of the main study, the Planned Diffusion follow-up, v0.3, v0.4 and v0.5 are unchanged; the v0.6 tasks (v06/) are listed after the Planned Diffusion follow-up and before v0.4 (tests/test_v06.py); no new generation",
+  "study": "primary-diversity: Qwen2.5-1.5B on MATH, seeds 11-88, main SFT, GRPO 200 updates, evaluation, judge after RL, snapshots and held-out tracking every 25 updates",
+  "diversity_contrast": "the main judge and grouping rule group all verified, deduplicated diffusion solutions of every problem of the main intersection; B_HI: k = 4 solutions taken from the groups in turn (groups by earliest sample); B_LO: from the largest group first; problems with equal counts get no added solutions in either condition; B_LO matched in updates to B_HI",
+  "supplement_contrast": "on the main intersection the first 2 selected AR' solutions plus the first 2 selected diffusion (M_D) or plain AR (M_A) solutions, texts already taken passed over; M_A matched in updates to M_D; manipulation check: approach count of the 4 added solutions on 300 seeded problems (seed 20261216)",
+  "hypotheses": {
+   "H16": {
+    "comparison": "B_HI > B_LO",
+    "metric": "pass@1 after GRPO (64 samples, MATH-500)",
+    "test": "one-sided paired t over the 8 seeds, Holm over {H16, H17}, alpha 0.05"
+   },
+   "H17": {
+    "comparison": "M_D > M_A",
+    "metric": "pass@1 after GRPO (64 samples, MATH-500)",
+    "test": "one-sided paired t over the 8 seeds, Holm over {H16, H17}, alpha 0.05"
+   }
+  },
+  "manuscript_names": {
+   "B_HI": "B+",
+   "B_LO": "B-",
+   "M_D": "M_D",
+   "M_A": "M_A",
+   "H16": "H11",
+   "H17": "H12"
+  },
+  "recorded_without_decision": "RL gain (pass@1 after GRPO minus before) of every primary and v0.6 condition and its paired differences; pass@1 before RL, approach counts (registered and common-subset), equation sets, AUC; M_D and M_A against C' and B of the primary study; pool problems solved per source and per union; equation sets, distances and length of the added solutions",
+  "planned_gpu_hours": {
+   "select_and_judge": 8.6,
+   "students": 127.7,
+   "total": 136.2,
+   "note": "estimates, not measurements"
+  },
+  "literature": [
+   "2308.01825",
+   "2609.33780",
+   "2610.22665",
+   "2605.08472",
+   "2610.22290"
+  ],
+  "files_sha256": {
+   "configs/v06.json": "1f2f03c0e718f444848394ef79dca1d585098f66054444db1b4aa75fa46ffad2",
+   "src/sdrl/v06.py": "bcaec325f8f5366d546cc1f4f99bab5e60943915803984ce707ae0d4545483cc",
+   "docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md": "92bfd27082a2ae1f7c0aa8d7c4f4298d4d74a1929e2b179aad9af3951e31e95d"
   }
  }
 }
