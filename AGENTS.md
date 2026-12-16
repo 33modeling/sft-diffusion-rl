@@ -128,7 +128,8 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
   one of their own tasks on a GPU or restarting by itself; `+ N preparation tasks` = shared preparation on GPUs now,
   so `RUNNING 0 + 64 preparation tasks` early in the run is normal. FAILED = experiments with a STOPPED task. Second
-  line: the finish estimate, or `no node is working · start: ...`, `no task found ...`, or `ALL DONE ...`.
+  line: until preparation is finished it ends with `· preparation N of M done (P%)`: while that number rises the
+  run is working even when DONE does not move. Before that, the finish estimate, or `no node is working · start: ...`, `no task found ...`, or `ALL DONE ...`.
 
 State words of a queue task:
 

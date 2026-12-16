@@ -1521,6 +1521,11 @@ def compact(model, *, root=None, width=None):
                       start="bash scripts/run.sh on every node", report="bash scripts/run.sh report",
                       last_done=last, color=COLOR, unit=UNIT, notes=notes, attention=attention,
                       working=working, idle=idle, silent=silent, holding=holding)
+    if prep and pdone < len(prep):
+        # 12-16: the box counts experiments, which do not move while shared preparation runs (DONE 31 of 170 for
+        # 21 h with 16 workers on generation); a reader of the box alone saw a stopped run. The last box line
+        # carries the preparation progress until preparation is finished.
+        lines[-1] += f" · preparation {pdone:,} of {len(prep):,} done ({100 * pdone / len(prep):.1f}%)"
     return "\n".join(lines) + "\n"
 
 

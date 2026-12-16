@@ -39,7 +39,7 @@ def test_compact_status(tmp_path):
     assert lines[1] == "counts: one = one experiment run"
     assert lines[2] == "preparation (shared tasks, not experiments): 6 of 9 done, 2 running"
     assert lines[-2] == "┃ LEFT 4 of 5   RUNNING 1 + 2 preparation tasks   DONE 1   FAILED 1   WAITING 2"
-    assert lines[-1].endswith("· 1 node, 4 GPUs working")
+    assert lines[-1].endswith("· 1 node, 4 GPUs working · preparation 6 of 9 done (66.7%)")
     assert " nodes 1 working · 1 idle (n02)" in lines
     assert "   n01   3 tasks running: 2 preparation (generation), 1 qwen2.5-1.5b math (RL)" in lines
     assert "dead9" not in text
@@ -69,6 +69,7 @@ def test_compact_status_shows_running_preparation_next_to_running(tmp_path):
     assert lines[2] == "preparation (shared tasks, not experiments): 0 of 3 done, 1 running"
     assert lines[-2] == "┃ LEFT 3 of 3   RUNNING 0 + 1 preparation tasks   DONE 0   FAILED 0   WAITING 3", lines[-2]
     assert "no node is working" not in lines[-1]
+    assert lines[-1].endswith(" · preparation 0 of 3 done (0.0%)")      # 12-16: the box says how far preparation is
 
 
 def test_compact_status_shows_speed_and_stuck(tmp_path):
