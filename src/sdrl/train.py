@@ -108,8 +108,11 @@ class Run:
         rows, step = [], 0
         latest = self.out / "latest.pt"
         meta = read_json(self.out / "latest.json") if (self.out / "latest.json").exists() else None
+        ahead = self.out / "latest.next.json"     # written before latest.pt: a kill between the two keeps the state
+        if latest.exists() and ahead.exists() and (meta is None or sha256_file(latest) != meta["sha256"]):
+            meta = read_json(ahead)
         if latest.exists() and (meta is None or sha256_file(latest) != meta["sha256"]):
-            for name in ("latest.pt", "latest.json", "updates.jsonl"):   # killed between the two writes
+            for name in ("latest.pt", "latest.json", "latest.next.json", "updates.jsonl"):   # killed between the two writes
                 (self.out / name).unlink(missing_ok=True)
             meta = None
         if latest.exists():
@@ -164,7 +167,7 @@ class Run:
                    "adapter": str(self.out / "adapter.pt"), "adapter_sha256": sha,
                    "train_seconds": sum(r.get("seconds", 0.) for r in rows), **self.summarize(rows)}
         write_json(complete, summary)
-        for name in ("latest.pt", "latest.json"):
+        for name in ("latest.pt", "latest.json", "latest.next.json"):
             (self.out / name).unlink(missing_ok=True)
         return summary
 
@@ -187,9 +190,11 @@ class Run:
         tmp = path.with_name("latest.pt.tmp")
         torch.save({"adapter": lora.adapter_state(self.runtime.model), "optimizer": optimizer.state_dict(),
                     "step": step}, tmp)
+        meta = {"step": step, "sha256": sha256_file(tmp), "plan_hash": self.plan_hash,
+                "policy_hash": self.runtime.policy_hash()}
+        write_json(self.out / "latest.next.json", meta)
         tmp.replace(path)
-        write_json(self.out / "latest.json", {"step": step, "sha256": sha256_file(path), "plan_hash": self.plan_hash,
-                                              "policy_hash": self.runtime.policy_hash()})
+        write_json(self.out / "latest.json", meta)
 
     def _finish(self, optimizer):
         params = list(self.runtime.parameters().values())

@@ -155,7 +155,7 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
 
 | Path | Content |
 |---|---|
-| `runs/sdrl/<task id>/` | one queue task: `task.json`, `progress.json`, `COMPLETE.json` (the finished marker) and, by kind, `latest.pt` (training checkpoint), `partial.jsonl` (samples so far), `judgments.jsonl` (judge cache), `snapshots/u25.pt ...`, `adapter.pt` |
+| `runs/sdrl/<task id>/` | one queue task: `task.json`, `progress.json`, `COMPLETE.json` (the finished marker) and, by kind, `latest.pt` (training checkpoint), `partial.jsonl` (samples so far), `judgments.jsonl` (judge cache), `snapshots/u25.pt ...`, `adapter.pt`; `chunks.jsonl` (Dream batches) and `<name>.partial.jsonl` (evaluation responses) of a running task, saved about once an hour (`SDRL_SAVE_SECONDS`); another node continues from them |
 | `runs/.failures/<key>.json` | per failed task: `task`, `count`, `worker`, `time`, `error` (end of the traceback); key = `sdrl__` + task id with `/` written as `~` |
 | `runs/.leases/<key>/owner.json`, `runs/.workers/*.json`, `runs/queue-logs/*.jsonl` | who runs a task now (worker = host:gpu:pid, start, last heartbeat); worker heartbeats with state and idle reason; finished tasks with measured hours |
 | `runs/analysis/analysis.json`, `intermediate.jsonl` | the numbers behind the report |

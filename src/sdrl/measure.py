@@ -2,8 +2,8 @@
 
 Generation seeds: stable_seed(generation seed, source, task, problem id, j) per sample j (AR: per sequence, so a
 sample does not depend on its batch; Dream: the first sample of a batch seeds the global RNG for the whole batch, so a
-Dream sample depends on its batch; batches are fixed by the shard order and rows are written per block, so a resumed
-shard repeats them unless a block was cut while its rows were written; docs/DESIGN.md Part 3, item 9). Evaluation seeds: stable_seed(eval_seed, "eval", set, id, j),
+Dream sample depends on its batch; batches are fixed by the shard order and saved about once an hour, so a
+resumed shard reads the saved batches and draws the rest as they were; resume.py, docs/DESIGN.md Part 3, item 9). Evaluation seeds: stable_seed(eval_seed, "eval", set, id, j),
 the same for every checkpoint, so all conditions and seeds are scored on the same items with the same sampler seeds.
 
 Evaluation summary (design v0.2.0, manuscript eb69f37 Sec. 4.3): pass@1 = mean accuracy over all samples of the
@@ -22,6 +22,7 @@ from pathlib import Path
 import time
 
 from . import diversity
+from .resume import ar_sample, dream_chunks
 from .scoring import score, verified, verified_body
 from .util import mean, stable_seed, write_json
 
@@ -91,6 +92,7 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
     from .prompts import infill_suffix
     out_dir = Path(out_dir)
     partial = out_dir / "partial.jsonl"
+    chunks = out_dir / "chunks.jsonl"
     done = {}
     if partial.exists():
         for line in partial.read_text().splitlines():
@@ -99,6 +101,7 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
             except ValueError:
                 continue   # a line cut by a kill
             done.setdefault(row["pid"], {})[row["j"]] = row
+    torn = [partial.exists() and not partial.read_text().endswith("\n") and partial.stat().st_size > 0]
     infill = bool(settings.get("infill"))
     sequential = settings.get("prompt", "standard") == "different"
     strategic = settings.get("prompt", "standard") == "strategy"   # v0.4: sample j gets STRATEGIES[j mod 8]
@@ -123,14 +126,21 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
                 suffixes.append(runtime.encode(infill_suffix(task, p["gold"])) + [runtime.end_id])
         if engine is not None:
             outs = engine(prompts, seeds)
+        elif settings["kind"] == "diffusion":     # a block of Dream batches takes 1-2 h: saved about once an hour
+            with dream_chunks(runtime, chunks):
+                outs = _sample(runtime, prompts, seeds, settings, max_new, suffixes if infill else None)
         else:
             outs = _sample(runtime, prompts, seeds, settings, max_new, suffixes if infill else None)
         rows = [sample_row(runtime, p, j, o, task, infill) for (p, j), o in zip(todo, outs)]
         with open(partial, "a") as handle:
+            if torn[0]:                           # a line cut by a kill: the next row starts on its own line
+                handle.write("\n")
+                torn[0] = False
             for r in rows:
                 handle.write(json.dumps(r, ensure_ascii=False) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
+        chunks.unlink(missing_ok=True)            # the rows of the block are in partial.jsonl now
         for r in rows:
             done.setdefault(r["pid"], {})[r["j"]] = r
         if report:
@@ -143,10 +153,16 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
             for s in range(0, len(todo), size):
                 run(todo[s:s + size])
     else:
-        left = [p for p in problems if len(done.get(p["id"], {})) < n]
         size = block or max(1, int(settings.get("batch", 32)) // max(1, n) or 1) * 4
-        for s in range(0, len(left), size):
-            run([(p, j) for p in left[s:s + size] for j in range(n) if j not in done.get(p["id"], {})])
+        if settings["kind"] == "ar":
+            left = [p for p in problems if len(done.get(p["id"], {})) < n]
+            for s in range(0, len(left), size):
+                run([(p, j) for p in left[s:s + size] for j in range(n) if j not in done.get(p["id"], {})])
+        else:     # a sample depends on its batch: a block with a missing row is repeated as a whole
+            for s in range(0, len(problems), size):
+                part = problems[s:s + size]
+                if any(len(done.get(p["id"], {})) < n for p in part):
+                    run([(p, j) for p in part for j in range(n)])
     rows = [done[p["id"]][j] for p in problems for j in range(n)]
     return rows, time.monotonic() - started
 
@@ -225,13 +241,16 @@ def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, 
             seeds.append(stable_seed(eval_seed, "eval", set_name, p["id"], j))
             owners.append((p, j))
     started = time.monotonic()
+    partial = Path(out_dir) / f"{summary_name}.partial.jsonl"      # saved about once an hour (resume.py)
     runtime.track_entropy = True
     try:
-        outs = runtime.sample(prompts, seeds, max_new=max_new, temperature=temperature, top_p=top_p,
-                              batch_seqs=batch_seqs)
+        outs = ar_sample(runtime, prompts, seeds, path=partial, batch_seqs=batch_seqs, max_new=max_new,
+                         temperature=temperature, top_p=top_p)
     finally:
         runtime.track_entropy = False
-    entropy = runtime.last_entropy
+    tokens = sum(len(o["response_ids"]) for o in outs)
+    entropy = (sum(o["entropy_sum"] for o in outs) / tokens if tokens and all("entropy_sum" in o for o in outs)
+               else None)
     generated = time.monotonic() - started
     rows = []
     for (p, j), o in zip(owners, outs):
@@ -251,6 +270,7 @@ def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, 
     summary.update({**(meta or {}), "eval_seed": eval_seed, "set": set_name, "temperature": temperature,
                     "max_new_tokens": max_new, "generation_s": generated, "seconds": time.monotonic() - started})
     write_json(out_dir / summary_name, summary)
+    partial.unlink(missing_ok=True)
     return summary
 
 
