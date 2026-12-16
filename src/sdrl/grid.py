@@ -46,7 +46,9 @@ PAIR = "sdrl"
 GENERATORS = ("diffusion", "ar")
 SOURCES = {"diffusion": "diffusion", "ar": "ar", "ar-div": "ar"}   # data source -> generator
 CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planned",   # B_PD: Planned Diffusion
-                    "B_X": "path-dream", "S_X": "path-ar"}   # sft-diffusion-v0.4 frontier choices (v04.py)
+                    "B_X": "path-dream", "S_X": "path-ar",   # sft-diffusion-v0.4 frontier choices (v04.py)
+                    # sft-diffusion-v0.5 student-level controls (v05.py)
+                    "B_U": "plain-dream", "S_R": "rationale-ar", "S_V": "approach-ar"}
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -68,6 +70,11 @@ def deep_update(base, extra):
 def load_config(path=None, overrides=None):
     default = Path(__file__).resolve().parents[2] / "configs" / "main.json"
     cfg = read_json(default)
+    # sft-diffusion-v0.5: its settings are a file of their own (configs/v05.json, section "v05" only), read right
+    # after main.json, so configs/main.json stays as registered and every command keeps its --config value
+    added = default.with_name("v05.json")
+    if added.exists():
+        cfg = deep_update(cfg, {"v05": read_json(added)["v05"]})
     for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
         if part and Path(part).resolve() != default.resolve():
             cfg = deep_update(cfg, read_json(part))
@@ -452,6 +459,14 @@ def build_queue(ctx):
         out += v03_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v03/queue-error", "v03-rl", "v03_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v0.5 (docs/DESIGN-v0.5-additions-2026-12-16.md, src/sdrl/v05.py, configs/v05.json): after
+    # everything above, so no earlier task changes its place. Same error rule.
+    try:
+        from .v05 import v05_tasks
+        out += v05_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v05/queue-error", "v05-pilot", "v05_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -879,6 +894,11 @@ def v03_executors():
     return EXECUTORS
 
 
+def v05_executors():
+    from .v05 import EXECUTORS
+    return EXECUTORS
+
+
 class NotReady(ModelWait):
     """An input appeared after the queue was listed (e.g. the pilot decision); not a failure: retried later."""
 
@@ -899,7 +919,7 @@ def execute(ctx, t):
            "select": run_select, "sft": run_sft, "grpo": run_grpo, "eval": run_eval, "track": run_track,
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
-           "pd_error": run_pd_error, **v03_executors(), **v04_executors()}[t["kind"]]
+           "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -999,11 +1019,13 @@ def load_generator(ctx, g, tn):
     return rt
 
 
-def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed_name, n, gen_seed):
+def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed_name, n, gen_seed, wrap=None):
     """Samples of one shard from a fine-tuned generator under `settings` (pilot setting or main source). Both
     generators sample with transformers and the unmerged float32 adapter (generators.ar.engine "hf", the default),
     so the cached runtime is reused across shards. engine "vllm" (opt-in) serves a float32 merged copy per shard:
-    slow (a merge, a save and a vLLM start per shard), kept for checks only. Returns (rows, engine, s)."""
+    slow (a merge, a save and a vLLM start per shard), kept for checks only. Returns (rows, engine, s).
+    wrap (sft-diffusion-v0.5 only; None everywhere else): callable(runtime) -> the object generate_shard samples
+    from (v05.LeftToRight, v05.RationalePrompt, v05.ApproachPrompt)."""
     from .measure import VLLMEngine, generate_shard
     cfg = ctx.cfg
     G = cfg["generators"][generator]
@@ -1028,8 +1050,9 @@ def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed
                           top_p=settings.get("top_p", 1.0), stop_ids=rt.stop_ids)
     if hasattr(rt, "chunk_sizes"):
         rt.chunk_sizes = []
-    rows, seconds = generate_shard(rt, problems, generator=seed_name, task=task_name, gen_seed=gen_seed, n=n,
-                                   max_new=length, settings=settings, out_dir=out, report=ctx.report, engine=call)
+    rows, seconds = generate_shard(rt if wrap is None else wrap(rt), problems, generator=seed_name, task=task_name,
+                                   gen_seed=gen_seed, n=n, max_new=length, settings=settings, out_dir=out,
+                                   report=ctx.report, engine=call)
     if getattr(rt, "chunk_sizes", None):   # Dream: rows per diffusion_generate call (batch seeds follow them)
         settings = {**settings, "chunk_sizes": list(rt.chunk_sizes)}
     if engine == "vllm":
@@ -1145,8 +1168,8 @@ def judge_sets(ctx, p):
     (on: pilot | pd-pilot | v04-pilot | eval | track)."""
     from .measure import read_rows
     cfg = ctx.cfg
-    if p["on"] in ("pilot", "pd-pilot", "v04-pilot"):   # pd-pilot: Planned Diffusion; v04-pilot: v0.4 frontier
-        prefix = {"pd-pilot": "planned/pilot", "v04-pilot": "v04/pilot"}.get(p["on"], "pilot")
+    if p["on"] in ("pilot", "pd-pilot", "v04-pilot", "v05-pilot"):   # pd-pilot: Planned Diffusion; v04-pilot: v0.4
+        prefix = {"pd-pilot": "planned/pilot", "v04-pilot": "v04/pilot", "v05-pilot": "v05/pilot"}.get(p["on"], "pilot")
         rows = []
         for kk in range(len(pilot_shards(ctx))):
             rows += read_rows(ctx.runs / PAIR / f"{prefix}/gen/{p['key']}/shard{kk:02d}" / "samples.jsonl.gz")

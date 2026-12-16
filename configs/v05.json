@@ -1,0 +1,22 @@
+{
+ "v05": {
+  "note": "sft-diffusion-v0.5 (registered 2026-12-16 before any v0.5 run; docs/DESIGN-v0.5-additions-2026-12-16.md, configs/prereg.json v05, src/sdrl/v05.py). Read by grid.load_config right after configs/main.json, which is unchanged. Cross-generator novelty on stored solutions (H11a, H11b), left-to-right decoding of the fine-tuned Dream and the unperturbed Dream setting against the any-order choice (H12a, H12b), AR answer-conditioned rationalization and AR approach lists in the AR family (H13), the OLMo student on MATH (replication of H1-H4), student-level controls only when H2 of the primary study is supported (H14, H15a, H15b), and a power table. Every task of the main study, the Planned Diffusion follow-up, v0.3 and v0.4 is unchanged; the v0.5 tasks are listed last under v05/.",
+  "enabled": true,
+  "task": "math",
+  "split_seed": 20261215,
+  "alpha": 0.05,
+  "plain_key": "dream-entropy-at0-t0.6",
+  "l2r": {"temperature": [0.6, 1.0, 1.2], "top_p": 0.95, "max_tokens_per_step": 2},
+  "ar_rationale": {"temperature": [0.6, 1.0], "top_p": 0.95},
+  "ar_approach": {"temperature": [0.6, 1.0], "top_p": 0.95, "approaches": 8, "plan_max_new": 384,
+                  "plan_temperature": 0.0},
+  "cross": {"problems": 300, "seed": 20261216, "samples": 8, "comparators": ["ar-div", "ar"]},
+  "olmo_math": {"name": "rep-olmo-math", "student": "allenai/OLMo-2-0425-1B", "task": "math",
+                "seeds": [11, 22, 33, 44, 55], "conditions": ["A", "B", "Cp", "D"], "optional": true},
+  "stage": {"trigger": "h2", "main_study": "primary", "study": "primary-control", "problems": 3000,
+            "seed": 20261216, "conditions": ["B", "Cp"], "shard_problems_ar": 128},
+  "power": {"effects_points": [0.08, 0.5, 1.0, 2.0, 3.0], "power": 0.8},
+  "estimates_hours": {"note": "planning estimates, not measurements: the main rates (estimates_hours) per sample; left-to-right Dream decoding uses the same number of forward passes as every Dream setting (steps = length); the answer line and the approach line add about 25 prompt tokens, hence factor 1.05 on the AR rate; one plan call per problem costs about one AR sample",
+                      "rationale_factor": 1.05, "approach_factor": 1.05, "plan_per_1000_problems": 0.06}
+ }
+}

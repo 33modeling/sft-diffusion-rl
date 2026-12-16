@@ -40,6 +40,13 @@ METRICS = {"pass@1": ("pass@1", 100.), "auc": ("pass@k_auc", 1.), "pass@16": (No
 DIVERSITY = ("embedding", "equations", "ngram_distance", "ngram_distinct")
 
 
+def seed_row(c):
+    """The per-seed values of one evaluation: every metric and the stored pass@k list (fractions, k = 1..samples of
+    that evaluation: 16 before RL, 64 after RL; None when the evaluation file has none)."""
+    curve = c.get("pass@k")
+    return {**{m: metric(c, m) for m in METRICS}, "pass@k": [float(x) for x in curve] if curve else None}
+
+
 def metric(c, name):
     key, scale = METRICS[name]
     if name == "pass@16":
@@ -214,7 +221,7 @@ def analyze(ctx):
         table = {}
         for (s_, phase, cond, seed), c in values.items():
             if s_ == name:
-                table.setdefault(f"{phase} {label(cond)}", {})[str(seed)] = {m: metric(c, m) for m in METRICS}
+                table.setdefault(f"{phase} {label(cond)}", {})[str(seed)] = seed_row(c)
         r["per_seed"] = table
         r["exploratory"] = exploratory(ctx, values, st)
         out["studies"][name] = r
@@ -237,6 +244,13 @@ def analyze(ctx):
         out["postreg"] = postreg.analysis(ctx)
     except Exception as e:   # never breaks the report
         out["postreg"] = {"error": f"{type(e).__name__}: {e}"[:300]}
+    from . import v05
+    try:   # sft-diffusion-v0.5 (registered 2026-12-16): its own section; an error here never breaks the report
+        out["v05"] = v05.analysis(ctx, values, alpha)
+        if out["v05"] is not None:
+            out["v05"]["power"] = v05.power_table(out, cfg)
+    except Exception as e:
+        out["v05"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     return out
 
 
@@ -275,7 +289,7 @@ def planned_analysis(ctx, values, alpha=0.05):
     table = {}
     for (s_, phase, cond, seed), c in vals.items():
         if s_ == name:
-            table.setdefault(f"{phase} {label(cond)}", {})[str(seed)] = {m: metric(c, m) for m in METRICS}
+            table.setdefault(f"{phase} {label(cond)}", {})[str(seed)] = seed_row(c)
     res["per_seed"] = table
     tn = P["task"]
     res["pilot"] = ctx.complete("planned/pilot/decide")
@@ -339,7 +353,7 @@ def exploratory(ctx, values, st):
     approaches are held-out tracking values at that update."""
     from .grid import grpo_id
     name = st["name"]
-    track = {}
+    track, seed_values = {}, {}
     for cond in ctx.cfg["conditions"]:
         for seed in st["seeds"]:
             rid = grpo_id(st, cond, seed)
@@ -357,13 +371,18 @@ def exploratory(ctx, values, st):
                 a = ((j or {}).get("sets") or {}).get(f"u{step}", {}).get("approaches")
                 if a is not None:
                     row["approaches"].append(a)
+                    seed_values.setdefault((label(cond), step), {})[str(seed)] = a
             for w in (g or {}).get("curve") or []:
                 row = track.setdefault(label(cond), {}).setdefault(w["updates"][1], {"pass@1": [], "pass@16": [],
                                                                                     "approaches": [], "reward": [],
                                                                                     "identical_groups": []})
                 row["reward"].append(w["reward"])
                 row["identical_groups"].append(w["identical_groups"])
-    tracking = {c: {str(s): {k: mean(v) for k, v in row.items()} | {"n": len(row["pass@1"]) or len(row["reward"])}
+    # "n": seeds with a pass@1 value (training-batch values when there is none); "n_approaches": seeds with an
+    # approach count (the track/judge task can lag behind the track task); "approaches_per_seed": those values
+    tracking = {c: {str(s): {k: mean(v) for k, v in row.items()} | {"n": len(row["pass@1"]) or len(row["reward"]),
+                                                                    "n_approaches": len(row["approaches"]),
+                                                                    "approaches_per_seed": seed_values.get((c, s), {})}
                     for s, row in sorted(steps.items())} for c, steps in track.items()}
     runs = []
     for (s_, phase, cond, seed), c in values.items():
@@ -410,6 +429,9 @@ def intermediate(ctx):
     if v03.enabled(cfg):   # sft-diffusion-v0.3 long-RL runs: the same two series up to their last update
         for st, cond, seed, rid in v03.long_runs(cfg, ctx):
             out.append(run_record(ctx, st, cond, seed, rid, v03.long_updates(cfg), v03.long_steps(cfg), True))
+    from . import v05
+    for st, cond, seed, rid in v05.rl_runs(cfg, ctx):   # sft-diffusion-v0.5: OLMo on MATH, student-level controls
+        out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
     return out
 
 
@@ -440,11 +462,14 @@ def run_record(ctx, st, cond, seed, rid, updates, steps, is_tracked):
                           "missing": [u for u in range(1, updates + 1) if u not in have]}}
     if is_tracked:
         t = ctx.complete(f"{rid}/track")
+        sets = (ctx.complete(f"{rid}/track/judge") or {}).get("sets") or {}
         pts = []
         for snap in (t or {}).get("snapshots", []):
             curve = snap.get("pass@k") or []
             pts.append({"update": snap["step"], "pass@1": snap["pass@1"],
                         "pass@16": curve[15] if len(curve) >= 16 else None,
+                        # approach count of the snapshot's judged samples (None until track/judge has it)
+                        "approaches": (sets.get(f"u{snap['step']}") or {}).get("approaches"),
                         "adapter_sha256": snap.get("adapter_sha256")})
         got = {q["update"] for q in pts}
         rec[HELDOUT_SERIES] = {"protocol": f"{set_name}: first {T['problems']} judge-subset problems, "
@@ -508,7 +533,8 @@ def write_intermediate(path, records):
             rows.append({**head, "series": TRAIN_SERIES, "update": u, "status": "not measured"})
         for q in r[HELDOUT_SERIES]["points"]:
             rows.append({**head, "series": HELDOUT_SERIES, "update": q["update"], "pass@1": q["pass@1"],
-                         "pass@16": q["pass@16"], "protocol": r[HELDOUT_SERIES]["protocol"], "status": "measured"})
+                         "pass@16": q["pass@16"], "approaches": q.get("approaches"),
+                         "protocol": r[HELDOUT_SERIES]["protocol"], "status": "measured"})
         for u in r[HELDOUT_SERIES]["missing"]:
             rows.append({**head, "series": HELDOUT_SERIES, "update": u, "status": "not measured"})
     from .util import write_jsonl
@@ -694,6 +720,12 @@ def report_text(result):
     lines += v03.text(result.get("v03"))
     from . import postreg
     lines += postreg.text(result.get("postreg") if not (result.get("postreg") or {}).get("error") else None)
+    from . import v05
+    r5 = result.get("v05")
+    if r5 and r5.get("error"):
+        lines += ["\n== sft-diffusion-v0.5", f"  analysis error: {r5['error']}"]
+    elif "v05" in result:
+        lines += v05.text(r5, (r5 or {}).get("power"))
     lines.append("\n== generators")
     for k, v in result["generators"].items():
         lines.append(f"  {k}: {json.dumps(v, default=str)[:1500]}")

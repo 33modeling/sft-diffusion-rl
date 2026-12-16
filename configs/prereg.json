@@ -89,7 +89,8 @@
   "2026-12-05 addition while the main study runs (generator pilot and generation in progress; no pilot decision, no student result existed): the Planned Diffusion follow-up (section planned_diffusion, configs/main.json \"planned\", docs/PLAN-planned-diffusion.md, DESIGN.md Part 5). configs/main.json gains only the \"planned\" section (every other key byte-identical in value; new sha256 above). Hypotheses H1-H4, conditions A-E, tests, alpha, the pilot rule and every task of the main queue (ids, dependencies, parameters, estimates) are unchanged; the follow-up's tasks are listed only after trigger T1 or T2.",
   "2026-12-08 addition while the main study runs (sft-diffusion-v0.3; no student result existed outside the cluster and none was looked at): long RL to 600 updates for A, B, C', D (H7a, H7b), a second judge of another model family (H8, agreement, pilot rule re-run), base-student log-likelihood of each source's SFT data (descriptive). configs/main.json gains only the \"v03\" section, configs/h100.json only the microsoft/phi-4 pin (new sha256 above); every task of the main queue and of the Planned Diffusion follow-up is unchanged; the v0.3 tasks are listed last. Details: section v03, docs/DESIGN-v0.3.md, DESIGN.md Part 6.",
   "2026-12-15 addition while the main study runs (sft-diffusion-v0.4; no v0.4 task had run, no student result existed outside the cluster and none was looked at): a frontier pilot of perturbed Dream decoding against AR early temperature and AR strategy prompting, chosen on one half of the pilot problems and tested on the other (H9), and an RL stage only when H9 holds (H10a, H10b). configs/main.json gains only the \"v04\" section (new sha256 above); every task of the main queue, of the Planned Diffusion follow-up and of v0.3 is unchanged; the v0.4 tasks are listed after the main study and the follow-up, before v0.3. Details: section v04, docs/DESIGN-v0.4.md, DESIGN.md Part 7.",
-  "2026-12-15 bug fix, no design change: decode leaves out ids the tokenizer has no token for (Dream's padded output rows sampled at T 1.2 failed pilot shards with a TypeError); AR sampling halves its batch on CUDA out of memory and runs the same rows again (rows draw with their own generators, responses unchanged; gen/ar shard181 had stopped); v04 hash of src/sdrl/runtime.py updated."
+  "2026-12-15 bug fix, no design change: decode leaves out ids the tokenizer has no token for (Dream's padded output rows sampled at T 1.2 failed pilot shards with a TypeError); AR sampling halves its batch on CUDA out of memory and runs the same rows again (rows draw with their own generators, responses unchanged; gen/ar shard181 had stopped); v04 hash of src/sdrl/runtime.py updated.",
+  "2026-12-16 addition while the main study runs (sft-diffusion-v0.5; no v0.5 task had run, no student result was looked at): cross-generator novelty on stored solutions (H11a, H11b), left-to-right decoding of the fine-tuned Dream and the unperturbed setting against the any-order choice (H12a, H12b), AR rationalization and AR approach lists in the AR family (H13), the OLMo student on MATH (replication), student-level controls only when H2 of the primary study is supported (H14, H15a, H15b), a power table. No registered file changes: the settings are the new file configs/v05.json; every task of the main queue, the Planned Diffusion follow-up, v0.3 and v0.4 is unchanged; the v0.5 tasks are listed last. Analysis additions that read stored outputs only: the pass@k list per seed, the approach count per seed at tracked updates and its own count. Details: section v05, docs/DESIGN-v0.5-additions-2026-12-16.md."
  ],
  "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
  "planned_diffusion": {
@@ -273,6 +274,135 @@
    "src/sdrl/dream_compat.py": "de95bc63a670197b4a03d7da2ba4e4dbe09aab371cfe727cab775c8b1c2d70fe",
    "src/sdrl/runtime.py": "a218f36a283ac0e79589b1af39c368379e5ded18b7fab758ab7e4324c57f6075",
    "src/sdrl/measure.py": "86df638481837fc4939312f19d64bde8e776a754afe9b37a249084ec1f93c221"
+  }
+ },
+ "v05": {
+  "registered": "2026-12-16, sft-diffusion-v0.5, while the main study runs; before any v0.5 task ran; no pilot decision or student result was looked at",
+  "registered_before_any_v05_run": true,
+  "design": "docs/DESIGN-v0.5-additions-2026-12-16.md",
+  "code": "src/sdrl/v05.py; settings in configs/v05.json (read by grid.load_config right after configs/main.json, which is unchanged)",
+  "scope": "hypotheses H1-H10, conditions A-E, B_PD, B_X, S_X, the pilot rule, the Planned Diffusion follow-up, v0.3, v0.4 and every task of their queues are unchanged (tests/test_v05.py); the v0.5 tasks are listed last under v05/",
+  "part_X": {
+   "data": "stored samples and the stored selection of the MATH pool, generation seed 1; problems outside the pilot's 200; no new generation",
+   "samples": "300 seeded problems with >= 2 verified solutions from Dream, AR' and AR in the first 16 samples; from each of the two compared sources the first m verified solutions, m = min over the two, at most 8",
+   "selected": "300 seeded problems of the main intersection; the k = 4 selected solutions of each source",
+   "judging": "the two sets of a problem as one set, every pair once, main judge and grouping rule; sources alternate, the opening source alternates by problem; a group with solutions of one source only counts for that source"
+  },
+  "part_P": {
+   "problems": "the main pilot's 200 MATH training problems, 16 samples each, the main study's fine-tuned generators and judge",
+   "settings": "dream-l2r-tT: the fine-tuned Dream decoded left to right (after every step the positions Dream committed are masked again and the same number of leftmost masked positions is committed, tokens drawn from that step's logits with Dream's float64 sampler), T in {0.6, 1.0, 1.2}, top-p 0.95 (3); ar-rationale-tT: the AR generator told the final answer, T in {0.6, 1.0} (2); ar-approach-tT: the base AR model (adapter off, temperature 0) lists 8 approaches with probabilities, sample j is written with approach j mod n, T in {0.6, 1.0} (2)",
+   "split": "the split of v0.4 (split_seed 20261215): selection half and test half of 100",
+   "rule": "pilot.choose on the selection half: floor = accuracy of AR at T 1.0 minus 5 points; per family the most approaches among settings with accuracy >= floor",
+   "families": "any-order Dream: the main pilot's 21 standard settings; left-to-right Dream: 3; Dream (H13): 21 + v0.4's 7; AR (H13): the main pilot's 4 + v0.4's 6 + the 4 new AR settings",
+   "prompts": {
+    "rationale": {
+     "gsm8k": [
+      {
+       "role": "user",
+       "content": "<question>\n\nSolve the problem step by step. End with a final line of the form \"#### <number>\".\nThe final answer to this problem is <gold>. Write the step-by-step solution that arrives at this answer. Do not say that the answer was given."
+      }
+     ],
+     "math": [
+      {
+       "role": "user",
+       "content": "<question>\n\nSolve the problem step by step. Put the final answer in \\boxed{}.\nThe final answer to this problem is <gold>. Write the step-by-step solution that arrives at this answer. Do not say that the answer was given."
+      }
+     ]
+    },
+    "plan": [
+     {
+      "role": "user",
+      "content": "<question>\n\nList 8 different approaches to solving this problem (different strategies or key ideas, not different wording). Write one line per approach in the form \"<number>. <the approach in one sentence> (probability: <a number between 0 and 1>)\", where the probability is how likely you would be to use that approach. Do not solve the problem."
+     }
+    ],
+    "approach": {
+     "gsm8k": [
+      {
+       "role": "user",
+       "content": "<question>\n\nSolve the problem step by step. End with a final line of the form \"#### <number>\".\nUse this approach: <approach j mod n of the plan>"
+      }
+     ],
+     "math": [
+      {
+       "role": "user",
+       "content": "<question>\n\nSolve the problem step by step. Put the final answer in \\boxed{}.\nUse this approach: <approach j mod n of the plan>"
+      }
+     ]
+    }
+   }
+  },
+  "part_O": "study rep-olmo-math: allenai/OLMo-2-0425-1B on MATH, seeds 11-55, conditions A, B, C', D on the main MATH selection; main SFT, GRPO 200 updates, snapshots and held-out tracking every 25 updates; the tests of the other replications (H1-H4 outside the primary family); skipped when the model cannot be downloaded",
+  "part_S": {
+   "trigger": "v05/pilot/decide complete and H2 of the primary study supported after Holm (the GRPO evaluations of B, D, C' of all 8 seeds); recorded by v05/stage/trigger in runs/sdrl/v05/stage.json",
+   "problems": "at most 3000 problems of the main intersection, seeded draw (seed 20261216)",
+   "sources": "plain-dream (dream-entropy-at0-t0.6; left out, and H14 not tested, when the main study's Dream data already come from that setting in standard mode), rationale-ar and approach-ar (per kind the setting chosen by the rule on the selection half); 16 samples per problem, generation seed 1",
+   "study": "primary-control: Qwen2.5-1.5B on MATH, seeds 11-88; B, C', B_U (plain-dream), S_R (rationale-ar), S_V (approach-ar) on the intersection over the main three sources and the new ones, main selection rule; conditions other than B matched in updates to B; main SFT, GRPO 200 updates, evaluation 64 samples, judge after RL, snapshots and held-out tracking every 25 updates, training-batch reward per update as a separate series"
+  },
+  "hypotheses": {
+   "H11a": {
+    "comparison": "Dream-only groups > AR'-only groups, raw samples",
+    "metric": "per-problem number of groups of the joint grouping that hold solutions of one source only",
+    "test": "one-sided paired t over problems, alpha 0.05"
+   },
+   "H11b": {
+    "comparison": "Dream-only groups > AR'-only groups, selected SFT solutions",
+    "metric": "as H11a",
+    "test": "one-sided paired t over problems, alpha 0.05"
+   },
+   "H12a": {
+    "comparison": "any-order Dream choice > left-to-right Dream choice",
+    "metric": "per-problem approach count on the test half, problems where both have >= 2 verified solutions",
+    "test": "one-sided paired t over problems, alpha 0.05"
+   },
+   "H12b": {
+    "comparison": "any-order Dream choice > dream-entropy-at0-t0.6 (not tested when the rule chooses that setting)",
+    "metric": "as H12a",
+    "test": "one-sided paired t over problems, alpha 0.05"
+   },
+   "H13": {
+    "comparison": "Dream choice > AR choice, AR family with the four new AR settings",
+    "metric": "as H12a",
+    "test": "one-sided paired t over problems, alpha 0.05"
+   },
+   "H14": {
+    "comparison": "B > B_U",
+    "metric": "pass@1 after GRPO (64 samples, MATH-500)",
+    "test": "one-sided paired t over the 8 seeds"
+   },
+   "H15a": {
+    "comparison": "B > S_R",
+    "metric": "pass@1 after GRPO",
+    "test": "one-sided paired t over the 8 seeds"
+   },
+   "H15b": {
+    "comparison": "B > S_V",
+    "metric": "pass@1 after GRPO",
+    "test": "one-sided paired t over the 8 seeds"
+   }
+  },
+  "family": {
+   "H11": [
+    "H11a",
+    "H11b"
+   ],
+   "H12": [
+    "H12a",
+    "H12b"
+   ],
+   "H15": [
+    "H15a",
+    "H15b"
+   ],
+   "adjustment": "Holm within H11, within H12 (H12a alone when H12b is not tested) and within H15; H13 alone; H14 alone"
+  },
+  "recorded_without_decision": "Dream against plain AR in part X; left-to-right Dream minus AR at the same temperature on all 200 problems (two-sided); accuracy and approaches of every new setting; B_U vs C', B vs C' on the stage's problems, AUC and approach counts; the power table (minimum detectable effect and seeds needed for 0.08, 0.5, 1.0, 2.0, 3.0 points at power 0.8)",
+  "power": "minimum detectable effect in units of the SD of the paired differences (power 0.8, one-sided): 8 seeds 0.98 at alpha 0.05 and 1.16 at alpha 0.025; 5 seeds 1.36 and 1.68; 100 problems 0.25; 300 problems 0.14",
+  "planned_gpu_hours": "part X 2.3; part P 40.1 (left-to-right Dream 37.4); part O 50.4; part S up to 353.1 (plain-dream generation 187.2); estimates, not measurements",
+  "literature": "arXiv 2609.39859 (leftmost-first decoding of Dream as the AR order), 2609.34509 and 2604.09921 (remasking and diversity), 2605.08472 (STaR baseline: answer-conditioned rationalization; strategy prompts), 2609.31571 (verbalized sampling over approaches), 2610.22665 (+0.08 points on GSM8K with this student); dropped candidates and reasons in the design document",
+  "files_sha256": {
+   "configs/v05.json": "949c923fe718a27046f03189df54a3e45ab17e9c3d76609c4ea74c4197aa66e5",
+   "src/sdrl/v05.py": "4e13678e1e234990eb681fe394fbb095967d12682900dc4e139dc8e0b54a537d",
+   "docs/DESIGN-v0.5-additions-2026-12-16.md": "f8d2923847ed7963af313f1e33d97a4282ff0e7485ef0d91f90ce80121954027"
   }
  }
 }

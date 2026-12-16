@@ -109,4 +109,6 @@ class TinyDreamModel(PreTrainedModel):
             top = conf.topk(n, -1).indices
             keep = masked.gather(1, top)
             x.scatter_(1, top, torch.where(keep, draw.gather(1, top), x.gather(1, top)))
+            if hook is not None:   # as Dream: also after every step (left-to-right decoding of v0.5 uses it)
+                x = hook(i, x, logits)
         return SimpleNamespace(sequences=x)

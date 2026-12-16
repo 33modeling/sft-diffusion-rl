@@ -132,4 +132,6 @@ def smoke_config(tiny, root, runs="runs"):
     over["generators"]["diffusion"]["model"] = tiny["dream"]
     over["generators"]["ar"]["model"] = tiny["ar"]
     over["eval"]["embedding_model"] = tiny["embedder"]
+    if "olmo_math" in over.get("v05", {}):       # v0.5: a second student model (the tiny AR generator's weights)
+        over["v05"]["olmo_math"]["student"] = tiny["ar"]
     return load_config(overrides=over)

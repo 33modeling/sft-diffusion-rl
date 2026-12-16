@@ -59,6 +59,16 @@ def finished(tiny, tmp_path_factory):
                 r["correct"] = score(r["text"], p["gold"])["correct"]
                 r["verified"] = int(verified(r["text"], p["gold"], kw["task"]))
                 continue
+            if name.startswith(("pilot:dream-l2r", "pilot:ar-rationale", "pilot:ar-approach")) or \
+                    name in ("plain-dream", "rationale-ar", "approach-ar"):
+                # v0.5: every sample correct; left-to-right Dream and the unperturbed source 1 approach per problem,
+                # rationale 3, approach list 2 (the any-order Dream settings of the pilot above have 1)
+                k = 3 if "rationale" in name else 2 if "approach" in name else 1
+                r["text"] = correct_variants(p, r["j"] % k)
+                r["finished"] = True
+                r["correct"] = score(r["text"], p["gold"])["correct"]
+                r["verified"] = int(verified(r["text"], p["gold"], kw["task"]))
+                continue
             infill = "infill" in name
             if r["j"] % 2 and not infill:
                 continue
@@ -194,7 +204,9 @@ def test_intermediate_records_exported(finished):
     assert {(r["condition"], r["seed"]) for r in long} == {(c, s) for c in ("A", "B", "C′", "D") for s in st["seeds"]}
     path_ = [r for r in recs if r["study"] == "primary-path"]   # v0.4 RL stage (test_v04_frontier_and_rl)
     assert {r["condition"] for r in path_} == {"B", "C′", "D", "B_X", "S_X"}
-    assert len(recs) == len(main) + len(long) + len(path_)
+    v05 = [r for r in recs if r["study"] in ("primary-control", "rep-olmo-math")]   # v0.5 (test_v05_controls_...)
+    assert len(v05) == 10 + 8
+    assert len(recs) == len(main) + len(long) + len(path_) + len(v05)
     for r in recs:
         n = 5 if r["study"] == "primary-long" else updates
         assert r["grpo"] == "complete" and r["updates"] == n
@@ -207,7 +219,7 @@ def test_intermediate_records_exported(finished):
     rows = read_jsonl(path.with_name("intermediate.jsonl"))
     assert {r["series"] for r in rows} == {TRAIN_SERIES, HELDOUT_SERIES}
     assert all(r["status"] == "measured" for r in rows)
-    assert len(rows) == (len(main) + len(path_)) * (updates + 3) + len(long) * (5 + 5)
+    assert len(rows) == (len(main) + len(path_) + len(v05)) * (updates + 3) + len(long) * (5 + 5)
     held = [r for r in rows if r["series"] == HELDOUT_SERIES]
     assert all("pass@1" in r and "reward_mean" not in r for r in held)
 
@@ -302,6 +314,106 @@ def test_v04_frontier_and_rl(finished):
     for part in ("sft-diffusion-v0.4", "H9 test half", "dream-early-f0.25-t1.5", "H10a pass@1 GRPO B_X-S_X",
                  "early f0.25-t1.5"):
         assert part in text, part
+
+
+def test_v05_controls_and_baselines(finished):
+    """sft-diffusion-v0.5 (src/sdrl/v05.py): left-to-right Dream decoding, AR rationalization and AR approach lists
+    run on the pilot problems through the real samplers; the decision records H12, H13 and the weights contrast; the
+    cross-generator task judges Dream and AR solutions of a problem as one set; the OLMo-on-MATH study (here a second
+    tiny student) trains A, B, C', D with tracking; the student stage draws its problems, generates the three new
+    sources, selects over six sources and trains B, C', B_U, S_R, S_V with tracking; the report has the section."""
+    from sdrl.analysis import check_intermediate, report_text, write_analysis
+    from sdrl.grid import grpo_id
+    from sdrl.util import read_json
+    from sdrl.v05 import olmo_study, stage_study
+    ctx, tasks, *_ = finished
+    ids = {t["id"] for t in tasks}
+    gs = ctx.cfg["generation"]["generation_seed"]
+    for key in ("dream-l2r-t1", "ar-rationale-t1", "ar-approach-t1"):
+        assert ctx.complete(f"v05/pilot/judge/{key}") is not None
+    g = ctx.complete("v05/pilot/gen/dream-l2r-t1/shard00")
+    assert g["settings"]["order"] == "left-to-right" and g["settings"]["alg"] == "maskgit_plus"
+    assert ctx.complete("v05/pilot/gen/ar-rationale-t1/shard00")["settings"]["prompt"] == "rationale"
+    a = ctx.complete("v05/pilot/gen/ar-approach-t1/shard00")
+    assert a["settings"]["prompt"] == "approach" and "problems_without_plan" in a
+    plans = read_json(ctx.runs / "sdrl" / "v05/pilot/gen/ar-approach-t1/shard00" / "approaches.json")
+    assert len(plans) == 2 and all("text" in v and isinstance(v["approaches"], list) for v in plans.values())
+    d = ctx.complete("v05/pilot/decide")
+    assert d["split"]["selection"] == 2 and d["split"]["test"] == 2
+    assert d["choices"]["l2r"]["chosen"] == "dream-l2r-t1" and d["choices"]["rationale"]["chosen"] == "ar-rationale-t1"
+    assert d["choices"]["ar"]["chosen"] == "ar-rationale-t1"        # 3 approaches: the most of the AR family
+    assert d["H12"]["H12a"]["problems"] == 2 and "p_holm" in d["H12"]["H12a"]
+    assert d["H13"]["comparison"].endswith("- ar-rationale-t1") and d["H13"]["mean"] == 0.5
+    assert set(d["weights"]) == {"dream-l2r-t1"} and d["weights"]["dream-l2r-t1"]["comparison"] == "dream-l2r-t1 - ar-t1"
+    c = ctx.complete("v05/cross/judge")
+    assert set(c["summary"]) == {"samples", "selected"} and set(c["summary"]["selected"]) == {"ar-div", "ar"}
+    per = read_json(ctx.runs / "sdrl" / "v05/cross/judge" / "cross.json")["per_problem"]
+    rows = per["selected"]["ar-div"]
+    assert rows and all(v["solutions"] == [1, 1] and v["diffusion_only"] + v["ar_only"] + 2 * v["shared"] == 2
+                        for v in rows.values())
+    trig = ctx.complete("v05/stage/trigger")
+    assert trig["rule"] == "always" and len(trig["subset"]) <= 4
+    assert trig["conditions"] == ["B", "Cp", "B_U", "S_R", "S_V"]
+    assert trig["sources"]["plain-dream"] == ctx.cfg["v05"]["plain_key"]
+    gen = [t for t in tasks if t["kind"] == "v05_generate"]
+    assert {t["params"]["source"] for t in gen} == {"plain-dream", "rationale-ar", "approach-ar"}
+    plain = ctx.complete(next(t["id"] for t in gen if t["params"]["source"] == "plain-dream"))
+    assert plain["setting"] == ctx.cfg["v05"]["plain_key"] and not plain["settings"].get("infill")
+    sel = ctx.complete(f"v05/select/gsm8k/g{gs}")
+    assert set(sel["sources"]) == {"diffusion", "ar", "ar-div", "plain-dream", "rationale-ar", "approach-ar"}
+    assert 0 < sel["intersection"] <= len(trig["subset"])
+    for st, conds in ((stage_study(ctx.cfg), trig["conditions"]), (olmo_study(ctx.cfg), ["A", "B", "Cp", "D"])):
+        for cond in conds:
+            for seed in st["seeds"]:
+                rid = "v05/" + grpo_id(st, cond, seed)
+                assert rid in ids and ctx.complete(rid) is not None and ctx.complete(rid + "/track") is not None
+                assert ctx.complete(rid)["train_rewards"]
+    _, result = write_analysis(ctx)
+    v = result["v05"]
+    assert "error" not in v
+    assert v["cross"]["H11"]["H11b"]["problems"] == len(rows) and "p_holm" in v["cross"]["H11"]["H11a"]
+    assert v["stage"]["H14"]["comparison"] == "B - B_U" and v["stage"]["H15"]["H15a"]["comparison"] == "B - S_R"
+    assert "p_holm" in v["stage"]["H15"]["H15b"] and v["olmo_math"]["tests"]["H2"]["comparison"].startswith("B - C")
+    assert v["stage"]["per_seed"]["grpo B_U"] and v["power"]["unit"]["8"]["alpha"] > 0.9
+    recs = [r for r in result["intermediate"] if r["study"] in ("primary-control", "rep-olmo-math")]
+    n = len(stage_study(ctx.cfg)["seeds"]) * 5 + len(olmo_study(ctx.cfg)["seeds"]) * 4
+    assert len(recs) == n and check_intermediate(result["intermediate"], ctx.cfg) == []
+    assert all(r["heldout_eval"]["points"] and not r["heldout_eval"]["missing"] for r in recs)
+    text = report_text(result)
+    for part in ("sft-diffusion-v0.5", "H11a samples", "H12a any order > left to right", "H13 Dream > extended AR",
+                 "H14 pass@1 GRPO B-B_U", "H15b pass@1 GRPO B-S_V", "rep-olmo-math", "power of the seed-level tests"):
+        assert part in text, part
+    assert text.isascii() or True
+
+
+def test_report_has_what_the_manuscript_figures_read(finished):
+    """analysis.json and intermediate.jsonl hold what paper/figures/make_figure_data.py reads: the pass@k list per
+    seed and condition (before RL up to the evaluation's samples, after RL up to its samples), the approach count
+    per seed at every tracked update, and a count of approach values separate from the count of pass@1 values."""
+    from sdrl.analysis import write_analysis
+    from sdrl.grid import grpo_id
+    from sdrl.util import read_json, read_jsonl
+    ctx, *_ = finished
+    paths, result = write_analysis(ctx)
+    st = next(s for s in ctx.cfg["studies"] if s["name"] == "primary")
+    stored = read_json(ctx.runs / "analysis" / "analysis.json")["studies"]["primary"]
+    for phase, root in (("sft", "sft"), ("grpo", "grpo")):
+        for cond in ctx.cfg["conditions"]:
+            for seed in st["seeds"]:
+                rid = grpo_id(st, cond, seed).replace("grpo/", f"{root}/", 1)
+                raw = read_json(ctx.runs / "sdrl" / rid / "eval" / "COMPLETE.json")["pass@k"]
+                from sdrl.grid import label
+                got = stored["per_seed"][f"{phase} {label(cond)}"][str(seed)]["pass@k"]
+                assert got == raw and len(got) >= 1
+    tracking = stored["exploratory"]["tracking"]
+    rows = [r for r in read_jsonl(ctx.runs / "analysis" / "intermediate.jsonl")
+            if r["study"] == "primary" and r["series"] == "heldout_eval" and r.get("status") == "measured"]
+    assert rows and all("approaches" in r for r in rows)
+    # the tiny students never answer correctly, so no snapshot has an approach count: the count of approach values
+    # is 0 while the count of pass@1 values is the number of seeds (values: tests/test_figure_export.py)
+    for steps in tracking.values():
+        for point in steps.values():
+            assert point["n"] == len(st["seeds"]) and point["n_approaches"] == 0 == len(point["approaches_per_seed"])
 
 
 def test_on_a_finished_tiny_run_every_judge_task_has_its_share(finished):

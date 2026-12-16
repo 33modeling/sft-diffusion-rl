@@ -158,7 +158,7 @@ def test_tracking_every_25_in_all_studies():
     assert snapshot_steps(cfg) == [25, 50, 75, 100, 125, 150, 175]
     assert track_steps(cfg) == [25, 50, 75, 100, 125, 150, 175, 200]
     ctx = Context(cfg, root=ROOT)
-    tasks = [t for t in build_queue(ctx) if not t["id"].startswith("v03/")]   # v0.3 long RL: tests/test_v03.py
+    tasks = [t for t in build_queue(ctx) if not t["id"].startswith(("v03/", "v05/"))]   # v0.3 long RL, v0.5: tests/test_v03.py, test_v05.py
     grpo = [t for t in tasks if t["kind"] == "grpo"]
     track = {t["id"] for t in tasks if t["kind"] == "track"}
     assert len(grpo) == 138 and all(t["id"] + "/track" in track for t in grpo)
@@ -194,7 +194,7 @@ def test_intermediate_export_every_arm_study_and_25_updates(tmp_path):
     ctx = Context(load_config(overrides={"paths": {"runs": str(tmp_path / "runs")}, "v03": {"enabled": False}}),
                   root=ROOT)
     plant_intermediate(ctx)
-    recs = intermediate(ctx)
+    recs = [r for r in intermediate(ctx) if r["study"] != "rep-olmo-math"]   # v0.5 runs: tests/test_v05.py
     assert len(recs) == 6 * (8 + 5 + 5 + 5)
     assert {r["study"] for r in recs} == {"primary", "rep-gsm8k", "rep-qwen3", "rep-olmo"}
     assert {r["condition"] for r in recs} == {"A", "B", "C", "C′", "D", "E"}

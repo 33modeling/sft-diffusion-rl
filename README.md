@@ -141,6 +141,22 @@ About 93 GPU-h (estimate). Only when H9 holds and a choice differs from the main
 sources over the MATH pool, a five-source intersection and study primary-path (B, C', D, B_X, S_X, 8 seeds; H10a
 X_dream > X_ar, H10b X_dream > D after GRPO), up to about 634 GPU-h more. Nothing of the main study changes.
 
+## sft-diffusion-v0.5: decoding or weights, stronger AR baselines (registered 2026-12-16)
+
+docs/DESIGN-v0.5-additions-2026-12-16.md (Korean), settings in configs/v05.json (read after configs/main.json by
+every command; main.json is unchanged). Listed last, after v0.3 (same three commands). One judge task on stored
+solutions: Dream and AR solutions of the same problem judged as one set (H11a, H11b: approaches only Dream produces
+against approaches only AR' produces). Seven pilot settings on the main pilot's 200 problems: the fine-tuned Dream
+decoded left to right, AR told the final answer (rationalization), AR with the model's own list of approaches; H12a
+/ H12b (any-order Dream choice > left-to-right choice, > the unperturbed setting) and H13 (Dream choice > the AR
+choice of the larger AR family) on the test half. The OLMo student on MATH (rep-olmo-math; A, B, C', D, 5 seeds).
+About 93 GPU-h together (estimate). Only when H2 of the primary study is supported: on at most 3,000 problems of
+the main intersection, three new sources and study primary-control (B, C', B_U, S_R, S_V, 8 seeds; H14 B > B_U,
+H15a B > S_R, H15b B > S_V after GRPO), up to about 353 GPU-h more. The report also gains a power table of the
+seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the approach count per seed at every
+tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
+held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
+
 ## Layout
 
     src/sdrl/   grid.py (task queue + executors), lease.py, models.py, status.py (copied/adapted from opdgrid),
@@ -149,8 +165,9 @@ X_dream > X_ar, H10b X_dream > D after GRPO), up to about 634 GPU-h more. Nothin
                 diffusion.py (masked-diffusion loss), dream_compat.py (incl. float64 draws), runtime.py,
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
                 analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions),
-                v04.py (v0.4 frontier pilot and RL stage)
-    configs/    main.json, h100.json (pins), smoke.json (tiny settings for the tests), prereg.json
+                v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines)
+    configs/    main.json, v05.json (v0.5 settings, read after main.json), h100.json (pins), smoke.json (tiny
+                settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)
     tests/      CPU tests with tiny random models (about 1 min): python -m pytest -q

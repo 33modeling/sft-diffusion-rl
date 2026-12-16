@@ -49,7 +49,11 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           ("v04-pilot", "v0.4 frontier pilot", "tasks"), ("v04-generate", "v0.4 generation", "tasks"),
           ("v04-students", "v0.4 students", "tasks"),
           # sft-diffusion-v0.3 additions (docs/DESIGN-v0.3.md), last in the queue
-          ("v03-rl", "v0.3 long RL", "tasks"), ("v03-judge", "v0.3 judge 2", "tasks"), ("v03-fit", "v0.3 data fit", "tasks"))
+          ("v03-rl", "v0.3 long RL", "tasks"), ("v03-judge", "v0.3 judge 2", "tasks"), ("v03-fit", "v0.3 data fit", "tasks"),
+          # sft-diffusion-v0.5 (docs/DESIGN-v0.5-additions-2026-12-16.md), after everything above
+          ("v05-cross", "v0.5 cross judge", "tasks"), ("v05-pilot", "v0.5 pilot", "tasks"),
+          ("v05-olmo", "v0.5 OLMo MATH", "tasks"), ("v05-generate", "v0.5 generation", "tasks"),
+          ("v05-students", "v0.5 students", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s
@@ -1285,11 +1289,16 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "pd-prep": "PD annotate + SFT", "pd-pilot": "PD pilot", "pd-generate": "PD generation",
               "pd-students": "PD students", "v03-rl": "v0.3 GRPO to 600 updates", "v03-judge": "v0.3 second judge (phi-4)",
               "v03-fit": "v0.3 data fit (NLL)", "v04-pilot": "v0.4 frontier pilot (perturbed Dream vs AR)",
-              "v04-generate": "v0.4 generation of the frontier choices", "v04-students": "v0.4 students"}
+              "v04-generate": "v0.4 generation of the frontier choices", "v04-students": "v0.4 students",
+              "v05-cross": "v0.5 judge Dream against AR solutions of the same problem",
+              "v05-pilot": "v0.5 pilot (left-to-right Dream, AR rationale, AR approach list)",
+              "v05-olmo": "v0.5 OLMo student on MATH", "v05-generate": "v0.5 generation for the student controls",
+              "v05-students": "v0.5 student controls"}
 
 
 def _study(block):
     return "v0.3" if block.startswith("v03") else "v0.4" if block.startswith("v04") else \
+        "v0.5" if block.startswith("v05") else \
         "planned diffusion" if block.startswith("pd-") else "main study"
 
 
@@ -1331,7 +1340,7 @@ def speed_lines(model, running, width):
 
 
 
-EXP_RE = re.compile(r"^(?:(v03|v04|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+EXP_RE = re.compile(r"^(?:(v03|v04|v05|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
 STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
 
 
@@ -1459,6 +1468,7 @@ def compact(model, *, root=None, width=None):
     groups = {}
     for x in exps:
         name = ("v0.3 " if x["study"] == "v0.3" else "v0.4 " if x["study"] == "v0.4" else
+                "v0.5 " if x["study"] == "v0.5" else
                 "PD " if x["study"] == "planned diffusion" else "") + \
             f"{x['model']} {x['task']}"
         groups.setdefault((x["study"] != "main study", x["study"], name), []).append(x)

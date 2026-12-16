@@ -23,5 +23,11 @@
  "v03": {"long_rl": {"updates": 5}, "judge2": {"model": "tiny-judge2"}, "fit": {"micro_batch": 4}},
  "v04": {"task": "gsm8k", "alpha": 0.2,
          "dream_early": [{"fraction": 0.25, "temperature": 1.5}, {"fraction": 0.25, "order": "random"}],
-         "ar_early": [{"fraction": 0.25, "temperature": 1.5}], "ar_strategy": {"temperature": [1.0]}}
+         "ar_early": [{"fraction": 0.25, "temperature": 1.5}], "ar_strategy": {"temperature": [1.0]}},
+ "v05": {"task": "gsm8k", "alpha": 0.2, "plain_key": "dream-entropy-at0-t1", "l2r": {"temperature": [1.0]},
+         "ar_rationale": {"temperature": [1.0]},
+         "ar_approach": {"temperature": [1.0], "approaches": 2, "plan_max_new": 24},
+         "cross": {"problems": 3, "samples": 2},
+         "olmo_math": {"student": "tiny-other-student", "task": "gsm8k", "seeds": [1, 2]},
+         "stage": {"trigger": "always", "problems": 4, "shard_problems_ar": 4}}
 }

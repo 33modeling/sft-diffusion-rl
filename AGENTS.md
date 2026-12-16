@@ -44,7 +44,7 @@ passes if the Dream choice has more approaches than AR′ (`runs/sdrl/pilot/deci
 the Dream pilot once more with answer-conditioned infilling; if that fails too, the main study still runs and the
 outcome is recorded as negative. The code decides; you only read the file.
 
-**Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.4, v0.3):
+**Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.4, v0.3, v0.5):
 - Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
   Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
   evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
@@ -52,6 +52,9 @@ outcome is recorded as negative. The code decides; you only read the file.
   stage (conditions `B_X`, `S_X`) follows only if its hypothesis H9 holds (`runs/sdrl/v04/decision.json`).
 - v0.3 (`docs/DESIGN-v0.3.md`; ids `v03/...`; always listed, last): GRPO to 600 updates for A, B, Cp, D of the
   primary study (32 experiments, screen row `v0.3 ...`), a second judge (`microsoft/phi-4`), a data-fit measure.
+- v0.5 (`docs/DESIGN-v0.5-additions-2026-12-16.md`; ids `v05/...`; always listed, after v0.3): a judge task on stored
+  solutions, seven pilot settings, the OLMo student on MATH (screen row `v0.5 ...`); a student stage (conditions
+  `B_U`, `S_R`, `S_V`) follows only if H2 of the primary study is supported (`runs/sdrl/v05/stage.json`).
 
 **What counts as the result.** Registered in `configs/prereg.json`: one-sided paired t-tests over seeds, alpha 0.05.
 Primary (primary study, Holm adjustment over the pair): H1 B > D and H2 B > Cp on pass@1 after GRPO (pass@1 = mean
@@ -116,7 +119,7 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
   with no progress record for 30 min or no lease heartbeat for 5 min. Then one line per working node: its tasks as
   `preparation (<stage>)` or `<student> <dataset> (<step>)`; steps are SFT, SFT eval, RL, RL eval, curve.
-- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 ` prefixes for follow-ups; finished
+- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 ` prefixes for follow-ups; finished
   rows fold into `finished (N stages)`). `finish` stays `unknown` until finished tasks give a measured speed.
 - **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
   one of their own tasks on a GPU or restarting by itself; `+ N preparation tasks` = shared preparation on GPUs now,
