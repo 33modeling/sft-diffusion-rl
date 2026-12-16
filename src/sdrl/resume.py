@@ -93,7 +93,7 @@ def ar_sample(runtime, prompts, seeds, *, path, batch_seqs, **settings):
     saver = Saver(path)
     try:
         for part in parts:
-            left = [i for i in part if out[i] is None]
+            left = sorted(i for i in part if out[i] is None)      # input order, as one call has it
             if not left:
                 continue
             if report is not None:
