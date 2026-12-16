@@ -224,3 +224,19 @@ Short plain text, every number copied from the screen or the file named next to 
 4. What you did (case R1, R2 or R3, node, time, the report path saved before a restart, what the next status
    showed), or that you did nothing; then what you need from the human: a fix, a decision, a start on another node.
 5. Results only when asked, copied from the report file, with its path.
+
+## 8. Watching over hours (a monitor that checks again and again)
+
+Live workers do not mean the run advances (12-16: a monitor reported another experiment "normal" for 21 hours while
+one task was started over 30 times, and reported this kind of queue as stopped while preparation was advancing). At
+every check:
+
+1. Write down the time and the box numbers (DONE, RUNNING, FAILED) and compare them with the previous check.
+   Until preparation is finished the number that moves is `preparation N of M done (P%)` at the end of the box
+   (and the preparation lines at the top); DONE stays where it is until the experiments start. That is normal.
+2. Read `needs attention` every time and report every line in it, also when nothing failed.
+3. Nothing rose for 2 hours while tasks are running: do not report "normal" and do not report "stopped". Run
+   `bash scripts/run.sh status --full`, read the progress of the running tasks and the last 50 lines of one running node's worker log
+   (`$WORK/logs/queue-<host>-gpu<ids>.log`). `done  <id>` lines or rising progress: slow but working, say how far. The same task id after
+   `start` again and again without `done`: report it as restarting, with the task id and the count.
+4. A report says what changed since the last check, not only what the screen shows now.
