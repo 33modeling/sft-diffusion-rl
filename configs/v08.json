@@ -1,0 +1,12 @@
+{
+ "v08": {
+  "note": "sft-diffusion-v0.8 (registered 2026-12-17 before any v0.8 run; docs/DESIGN-v0.8-solution-paths-2026-12-17.md, configs/prereg.json v08, src/sdrl/v08.py). Read by grid.load_config after configs/main.json, configs/v05.json, configs/v06.json and configs/v07.json, which are unchanged. How many distinct diffusion solutions per problem does the student need before RL: one solution repeated k times (P1), two solutions repeated k/2 times each (P2), against the k distinct solutions of the primary condition B (H20, H21). No new generation. Also recorded, from stored judgments only: the approach coverage at N samples.",
+  "enabled": true,
+  "task": "math",
+  "alpha": 0.05,
+  "main_study": "primary",
+  "study": "primary-paths",
+  "k": 4,
+  "distinct": {"P1": 1, "P2": 2}
+ }
+}

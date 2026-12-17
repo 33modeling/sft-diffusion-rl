@@ -32,5 +32,6 @@
          "stage": {"trigger": "always", "problems": 4, "shard_problems_ar": 4}},
  "v06": {"task": "gsm8k", "alpha": 0.2, "k": 2, "judge": {"shard_problems": 4},
          "supplement": {"from_base": 1, "check_problems": 3}},
- "v07": {"alpha": 0.2, "temperatures": [1.5]}
+ "v07": {"alpha": 0.2, "temperatures": [1.5]},
+ "v08": {"task": "gsm8k", "alpha": 0.2, "k": 1, "distinct": {"P1": 1, "P2": 1}}
 }

@@ -211,7 +211,9 @@ def test_intermediate_records_exported(finished):
     assert len(v05) == 10 + 8
     v06 = [r for r in recs if r["study"] == "primary-diversity"]   # v0.6 (test_v06_diversity_contrasts)
     assert len(v06) == 4 * 2
-    assert len(recs) == len(main) + len(long) + len(path_) + len(v05) + len(v06)
+    v08 = [r for r in recs if r["study"] == "primary-paths"]   # v0.8 (test_v08_solution_paths)
+    assert len(v08) == 2 * 2
+    assert len(recs) == len(main) + len(long) + len(path_) + len(v05) + len(v06) + len(v08)
     for r in recs:
         n = 5 if r["study"] == "primary-long" else updates
         assert r["grpo"] == "complete" and r["updates"] == n
@@ -224,7 +226,7 @@ def test_intermediate_records_exported(finished):
     rows = read_jsonl(path.with_name("intermediate.jsonl"))
     assert {r["series"] for r in rows} == {TRAIN_SERIES, HELDOUT_SERIES}
     assert all(r["status"] == "measured" for r in rows)
-    assert len(rows) == (len(main) + len(path_) + len(v05) + len(v06)) * (updates + 3) + len(long) * (5 + 5)
+    assert len(rows) == (len(main) + len(path_) + len(v05) + len(v06) + len(v08)) * (updates + 3) + len(long) * (5 + 5)
     held = [r for r in rows if r["series"] == HELDOUT_SERIES]
     assert all("pass@1" in r and "reward_mean" not in r for r in held)
 
@@ -492,6 +494,51 @@ def test_v06_diversity_contrasts(finished):
     text = report_text(result)
     for part in ("sft-diffusion-v0.6", "H16 pass@1 GRPO B_HI-B_LO", "H17 pass@1 GRPO M_D-M_A", "gain B_HI - B_LO",
                  "check: approaches added"):
+        assert part in text, part
+
+
+def test_v08_solution_paths(finished):
+    """sft-diffusion-v0.8 (src/sdrl/v08.py): P1 and P2 repeat the first selected diffusion solutions, train for the
+    update count of B with tracking, and the report has the tests and the coverage at N from the stored judgments."""
+    from sdrl.analysis import report_text, write_analysis
+    from sdrl.grid import grpo_id
+    from sdrl.util import read_json
+    from sdrl.v08 import CONDITIONS, SOURCES, select_id, study
+    ctx, tasks, *_ = finished
+    root, C = ctx.runs / "sdrl", ctx.cfg["v08"]
+    k = C["k"]
+    main = read_json(root / "select/gsm8k/g1/selected.json")
+    done = ctx.complete(select_id(ctx.cfg))
+    data = read_json(root / select_id(ctx.cfg) / "selected.json")
+    assert data["intersection"] == main["intersection"] and done["problems"] == len(main["intersection"]) > 0
+    for pid in data["intersection"]:
+        x, m = data["selected"][pid], main["selected"][pid]["diffusion"]
+        assert x["diffusion"] == m
+        for cond, n in C["distinct"].items():
+            assert len(x[SOURCES[cond]]) == k and set(x[SOURCES[cond]]) == set(m[:n])
+    st = study(ctx.cfg)
+    for seed in st["seeds"]:
+        for cond in CONDITIONS:
+            rid = "v08/" + grpo_id(st, cond, seed)
+            assert ctx.complete(rid)["train_rewards"] and ctx.complete(rid + "/track")["snapshots"]
+            sft = ctx.complete(rid.replace("grpo/", "sft/", 1))
+            b = ctx.complete(grpo_id({**st, "name": "primary"}, "B", seed).replace("grpo/", "sft/", 1))
+            assert sft["updates"] == b["updates"] > 0          # the update count of the primary study's B run
+    _, result = write_analysis(ctx)
+    r = result["v08"]
+    assert "error" not in r, r
+    assert r["tests"]["H20"]["comparison"] == "B - P1" and r["tests"]["H21"]["comparison"] == "P2 - P1"
+    assert r["sft_data"]["P1"]["runs"] == 2 and r["sft_data"]["P1"]["updates"] == r["sft_data"]["P2"]["updates"]
+    cov = r["coverage"]
+    assert "error" not in cov and not cov["errors"], cov
+    n = ctx.cfg["judge"]["samples"]
+    assert cov["samples"] == n and cov["settings"] and cov["runs"]["primary"]["sft"]["B"]
+    for v in list(cov["settings"].values()) + [s for c in cov["runs"]["primary"]["sft"].values() for s in c.values()]:
+        if v["coverage"]:
+            assert len(v["coverage"]) == n and all(a <= b for a, b in zip(v["coverage"], v["coverage"][1:]))
+    assert cov["means"]["primary"]["sft"]["B"]["seeds"] == 2
+    text = report_text(result)
+    for part in ("sft-diffusion-v0.8", "H20 pass@1 GRPO B-P1", "H21 pass@1 GRPO P2-P1", "coverage at N", "gain B - P1"):
         assert part in text, part
 
 

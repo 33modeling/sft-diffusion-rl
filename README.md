@@ -157,6 +157,16 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v0.8: number of distinct solutions per problem, coverage at N (registered 2026-12-17)
+
+docs/DESIGN-v0.8-solution-paths-2026-12-17.md, settings in configs/v08.json. Listed last in the queue (ids `v08/...`,
+blocks `v08-select`, `v08-students`), run by the same commands. On the main intersection, P1 adds the first selected
+diffusion solution four times and P2 the first two twice each; both train for the update count of B (study
+`primary-paths`, primary student and seeds). H20: pass@1 after GRPO, B > P1. H21: P2 > P1. Holm over {H20, H21},
+paired t over the seeds. No new generation; planned cost 63.9 GPU-hours. The report section also prints the coverage
+at N samples (approach groups among the correct solutions in the first N samples) from the stored judgments, for
+every pilot setting and condition; it has no test. Not yet run on the H100.
+
 ## sft-diffusion-v0.7: where the decoding noise is placed (registered 2026-12-17)
 
 docs/DESIGN-v0.7-noise-placement-2026-12-17.md, settings in configs/v07.json. Listed last in the queue (ids `v07/...`,
@@ -186,8 +196,8 @@ About 136 GPU-h (estimate). The manuscript calls the conditions B+, B-, M_D, M_A
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
                 analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions),
                 v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines),
-                v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement)
-    configs/    main.json, v05.json, v06.json and v07.json (v0.5, v0.6, v0.7 settings, read after main.json), h100.json (pins), smoke.json (tiny
+                v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement), v08.py (v0.8 solution paths)
+    configs/    main.json, v05.json, v06.json, v07.json and v08.json (v0.5 to v0.8 settings, read after main.json), h100.json (pins), smoke.json (tiny
                 settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)

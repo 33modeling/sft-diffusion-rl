@@ -50,7 +50,9 @@ CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planne
                     # sft-diffusion-v0.5 student-level controls (v05.py)
                     "B_U": "plain-dream", "S_R": "rationale-ar", "S_V": "approach-ar",
                     # sft-diffusion-v0.6 (v06.py): diversity contrast and supplement contrast
-                    "B_HI": "dream-wide", "B_LO": "dream-narrow", "M_D": "mix-dream", "M_A": "mix-ar"}
+                    "B_HI": "dream-wide", "B_LO": "dream-narrow", "M_D": "mix-dream", "M_A": "mix-ar",
+                    # sft-diffusion-v0.8 (v08.py): one / two distinct diffusion solutions, repeated to k
+                    "P1": "dream-one", "P2": "dream-two"}
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -75,7 +77,7 @@ def load_config(path=None, overrides=None):
     # sft-diffusion-v0.5: its settings are a file of their own (configs/v05.json, section "v05" only), read right
     # after main.json, so configs/main.json stays as registered and every command keeps its --config value
     # (v0.6 likewise: configs/v06.json, section "v06" only)
-    for name in ("v05", "v06", "v07"):   # v0.7: configs/v07.json, section "v07" only
+    for name in ("v05", "v06", "v07", "v08"):   # v0.7, v0.8: configs/v07.json, configs/v08.json, their section only
         added = default.with_name(f"{name}.json")
         if added.exists():
             cfg = deep_update(cfg, {name: read_json(added)[name]})
@@ -487,6 +489,13 @@ def build_queue(ctx):
         out += v07_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v07/queue-error", "v07-pilot", "v07_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v0.8 (docs/DESIGN-v0.8-solution-paths-2026-12-17.md, src/sdrl/v08.py, configs/v08.json): last.
+    try:
+        from .v08 import v08_tasks
+        out += v08_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v08/queue-error", "v08-select", "v08_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -914,6 +923,11 @@ def v03_executors():
     return EXECUTORS
 
 
+def v08_executors():
+    from .v08 import EXECUTORS
+    return EXECUTORS
+
+
 def v06_executors():
     from .v06 import EXECUTORS
     return EXECUTORS
@@ -950,7 +964,7 @@ def execute(ctx, t):
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
            "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
-           **v06_executors(), **v07_executors()}[t["kind"]]
+           **v06_executors(), **v07_executors(), **v08_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -1475,8 +1489,10 @@ def build_sft_plan(ctx, t, out, rt):
     else:   # C, Cp, D, E: the update count of B (same student, task, seed); tokens then match up to one example per update
         sel = selection()
         b_rows = tokenized(condition_examples(match, problems, sel, k))
+        # match_study (v0.8 only): the matched condition was trained in another study; its order tag gives that run's
+        # update count exactly
         b_steps = pack([len(r["target_ids"]) for r in b_rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
-                       epochs=S["epochs"], tag_=order_tag + match)
+                       epochs=S["epochs"], tag_=(p.get("match_study") or order_tag) + match)
         rows = tokenized(condition_examples(cond, problems, sel, k))
         steps = pack([len(r["target_ids"]) for r in rows], seed=p["seed"], tokens_per_update=S["tokens_per_update"],
                      updates=len(b_steps), tag_=order_tag + cond)

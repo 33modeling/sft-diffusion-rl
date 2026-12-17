@@ -45,13 +45,17 @@ the Dream pilot once more with answer-conditioned infilling; if that fails too, 
 outcome is recorded as negative. The code decides; you only read the file.
 
 **Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.6,
-v0.4, v0.3, v0.5, v0.7):
+v0.4, v0.3, v0.5, v0.7, v0.8):
 - Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
   Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
   evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
 - v0.7 (`docs/DESIGN-v0.7-noise-placement-2026-12-17.md`; ids `v07/...`; always listed, last in the queue, waits
   for `pilot/decide` and the v0.4 pilot): 55 preparation-type tasks (screen block `v0.7 noise placement`), no
   experiments row; its result is the `== sft-diffusion-v0.7` part of the report (H18, H19).
+- v0.8 (`docs/DESIGN-v0.8-solution-paths-2026-12-17.md`; ids `v08/...`; always listed, last in the queue, waits for
+  `select/math/g1`): 16 experiments on stored solutions (conditions `P1`, `P2`; screen row `v0.8 ...`) that test how
+  many distinct solutions per problem the student needs before RL (H20, H21). Its report part
+  `== sft-diffusion-v0.8` also prints the coverage at N samples from stored judgments (no task, no test).
 - v0.6 (`docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md`; ids `v06/...`; always listed, waits for `select/math/g1`):
   32 experiments on stored solutions (conditions `B_HI`, `B_LO`, `M_D`, `M_A`; screen row `v0.6 ...`) that test whether
   the diversity of the diffusion solutions helps RL (H16, H17).
@@ -126,7 +130,7 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
   with no progress record for 30 min or no lease heartbeat for 5 min. Then one line per working node: its tasks as
   `preparation (<stage>)` or `<student> <dataset> (<step>)`; steps are SFT, SFT eval, RL, RL eval, curve.
-- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 `, `v0.7 ` prefixes for follow-ups; finished
+- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 `, `v0.7 `, `v0.8 ` prefixes for follow-ups; finished
   rows fold into `finished (N stages)`). `finish` stays `unknown` until finished tasks give a measured speed.
 - **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
   one of their own tasks on a GPU or restarting by itself; `+ N preparation tasks` = shared preparation on GPUs now,

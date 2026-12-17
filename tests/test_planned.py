@@ -264,7 +264,7 @@ def main_queue(c):
     """The queue without the sft-diffusion-v0.3, v0.4 and v0.5 additions (v03/..., v04/..., v05/..., v06/...;
     tests/test_v03.py, tests/test_v04.py, tests/test_v05.py)."""
     from sdrl.grid import build_queue
-    return [t for t in build_queue(c) if not t["id"].startswith(("v03/", "v04/", "v05/", "v06/", "v07/"))]
+    return [t for t in build_queue(c) if not t["id"].startswith(("v03/", "v04/", "v05/", "v06/", "v07/", "v08/"))]
 
 
 def test_no_trigger_no_change_then_t1(ctx):

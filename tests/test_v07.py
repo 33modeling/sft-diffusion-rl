@@ -27,7 +27,8 @@ def test_queue_v07_is_last_and_changes_no_other_task(ctx):
     base = build_queue(off)
     added = [t for t in q if t["id"].startswith("v07/")]
     assert [t for t in q if not t["id"].startswith("v07/")] == base          # ids, dependencies, parameters, hours
-    assert q[len(base):] == added and not any(t["id"].startswith("v07/") for t in base)
+    later = [t for t in q if t["id"].startswith("v08/")]                     # v0.8 is listed after v0.7 (test_v08.py)
+    assert q[len(base) - len(later):len(q) - len(later)] == added and not any(t["id"].startswith("v07/") for t in base)
     gens = [t for t in added if t["kind"] == "v07_pilot_gen"]
     assert len(gens) == 6 * 8 and len([t for t in added if t["kind"] == "judge"]) == 6       # 6 settings x 8 shards
     test = added[-1]

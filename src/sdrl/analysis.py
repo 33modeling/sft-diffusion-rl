@@ -254,6 +254,11 @@ def analyze(ctx):
         out["v07"] = v07.analysis(ctx, values, alpha)
     except Exception as e:
         out["v07"] = {"error": f"{type(e).__name__}: {e}"[:300]}
+    try:   # sft-diffusion-v0.8 (registered 2026-12-17): its own section; an error here never breaks the report
+        from . import v08
+        out["v08"] = v08.analysis(ctx, values, alpha)
+    except Exception as e:
+        out["v08"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     try:   # sft-diffusion-v0.5 (registered 2026-12-16): its own section; an error here never breaks the report
         out["v05"] = v05.analysis(ctx, values, alpha)
         if out["v05"] is not None:
@@ -442,6 +447,9 @@ def intermediate(ctx):
     for st, cond, seed, rid in v06.rl_runs(cfg, ctx):   # sft-diffusion-v0.6: diversity contrasts
         out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
     for st, cond, seed, rid in v05.rl_runs(cfg, ctx):   # sft-diffusion-v0.5: OLMo on MATH, student-level controls
+        out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
+    from . import v08
+    for st, cond, seed, rid in v08.rl_runs(cfg, ctx):   # sft-diffusion-v0.8: path-count conditions
         out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
     return out
 
@@ -748,6 +756,12 @@ def report_text(result):
         lines += ["\n== sft-diffusion-v0.7", f"  analysis error: {r7['error']}"]
     elif "v07" in result:
         lines += v07.text(r7)
+    from . import v08
+    r8 = result.get("v08")
+    if r8 and r8.get("error"):
+        lines += ["\n== sft-diffusion-v0.8", f"  analysis error: {r8['error']}"]
+    elif "v08" in result:
+        lines += v08.text(r8)
     lines.append("\n== generators")
     for k, v in result["generators"].items():
         lines.append(f"  {k}: {json.dumps(v, default=str)[:1500]}")
