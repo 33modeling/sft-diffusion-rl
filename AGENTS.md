@@ -138,7 +138,7 @@ State words of a queue task:
 | done | its `COMPLETE.json` exists | nothing |
 | running | a live worker holds its lease | nothing |
 | can start | its inputs are done, no worker took it yet | nothing while nodes work; section 6 if none does |
-| restart by themselves / restarts by itself | failed once (the limit is 2), or its node went silent for 15 min; the next free worker retries it from its last checkpoint | nothing; list it in the report |
+| restart by themselves / restarts by itself | failed once (the limit is 2), or its node went silent for 15 min; the next free worker retries it from what it saved (a training from its last update, a generation shard from its saved batches, an evaluation from its saved responses; section 8.1) | nothing; list it in the report |
 | waiting | an earlier step it depends on is not done | nothing; read the line of the stage it waits for |
 | STOPPED | failed 2 times; no worker takes it, and everything after it waits, until the failure records are cleared | collect the error and report; restart only as R3 |
 | hung | running, no progress record for over 30 min | section 6 |
@@ -227,16 +227,88 @@ Short plain text, every number copied from the screen or the file named next to 
 
 ## 8. Watching over hours (a monitor that checks again and again)
 
-Live workers do not mean the run advances (12-16: a monitor reported another experiment "normal" for 21 hours while
-one task was started over 30 times, and reported this kind of queue as stopped while preparation was advancing). At
-every check:
+Live workers do not mean the run advances. On 12-16 a monitor reported another experiment "normal" for 21 hours
+while one task was started over 30 times, and reported this queue as stopped (box at DONE 31 of 170, RUNNING 0)
+while preparation was advancing (bug board SDRL-001). The same weakness as in that other experiment existed here
+(SDRL-002): a Dream generation shard or an evaluation of several hours had no save point. Since commits `6c2c0ed`
+and `12f0aa8` (2026-12-17) these tasks save and continue (8.1), and since `196d109` the box carries the preparation
+progress. The rules of 8.2 to 8.5 stay in force: they are how the next case of this kind is caught on the first day.
 
-1. Write down the time and the box numbers (DONE, RUNNING, FAILED) and compare them with the previous check.
-   Until preparation is finished the number that moves is `preparation N of M done (P%)` at the end of the box
-   (and the preparation lines at the top); DONE stays where it is until the experiments start. That is normal.
-2. Read `needs attention` every time and report every line in it, also when nothing failed.
+### 8.1 What continues after a node stops
+
+| Task | What is saved, and when | Where (in `runs/sdrl/<task id>/`) | Lost at a stop |
+|---|---|---|---|
+| training (SFT, RL) | the state after every update: `latest.next.json` first, then `latest.pt`, then `latest.json` | `latest.pt` + `latest.json` | the update that was running; a kill between the files loses nothing |
+| generation shard, AR | rows after every block | `partial.jsonl` | the block that was running |
+| generation shard, Dream | every finished batch of the running block, about once an hour and at once on SIGTERM/SIGINT; the rows of a finished block go to `partial.jsonl` | `chunks.jsonl`, `partial.jsonl` | nothing on a stop signal; up to one hour on a hard kill |
+| evaluation (SFT eval, RL eval, curve) | finished responses, same rhythm | `<name>.partial.jsonl` | the same |
+| judging | finished judgments (cache) | `judgments.jsonl` | the call that was running |
+
+`chunks.jsonl` and `<name>.partial.jsonl` are removed by the task once their rows are in the result, so a finished
+task has none. A start that continues prints `sampling continues: N of M responses were saved before the restart`
+(evaluation) or `sampling continues: N batch(es) were saved before the restart` (Dream) in the worker log
+(`$WORK/logs/queue-<host>-gpu<ids>.log`). In `status --full` a running task shows `update N of M` or
+`sampled N of M`. A stored batch or response is used only when prompt, seed, sampler settings and adapter are the
+same, so a continued task gives the same rows as an uninterrupted one. `SDRL_SAVE_SECONDS` is the save interval
+(3600); do not set it.
+
+### 8.2 Before the first check
+
+1. `git merge-base --is-ancestor 12f0aa8 HEAD; echo $?` in the checkout prints `0` when this code has the
+   continue-after-stop change. Any other number: report "this checkout is older than 12f0aa8"; do not pull.
+2. `status --full` health: `<node> ... runs code X, this checkout is Y` names nodes on another commit. A node on
+   code older than `6c2c0ed` starts a long Dream shard or evaluation from its beginning after every stop. Report those
+   nodes at once; updating them is the human's step.
+
+### 8.3 At every check
+
+Check every 30 to 60 minutes with `bash scripts/run.sh status`; use `status --full` when a rule below asks for it.
+Read logs with `tail -n 50` or `grep`, never whole.
+
+1. Write down the time, the box numbers (DONE, RUNNING, FAILED, WAITING) and `preparation N of M done (P%)` from the
+   end of the box, plus the preparation lines at the top. Compare them with the previous check. Until preparation is
+   finished the preparation number is the one that moves; DONE stays where it is until the experiments start. That
+   is normal, and `RUNNING 0 + N preparation tasks` is not "stopped".
+2. Read `needs attention` and the `idle (...)` reason every time and copy every line, also when nothing failed.
 3. Nothing rose for 2 hours while tasks are running: do not report "normal" and do not report "stopped". Run
-   `bash scripts/run.sh status --full`, read the progress of the running tasks and the last 50 lines of one running node's worker log
-   (`$WORK/logs/queue-<host>-gpu<ids>.log`). `done  <id>` lines or rising progress: slow but working, say how far. The same task id after
-   `start` again and again without `done`: report it as restarting, with the task id and the count.
-4. A report says what changed since the last check, not only what the screen shows now.
+   `status --full`, read the progress of the running tasks and the last 50 lines of one running node's worker log.
+   `done  <id>` lines or rising `update` / `sampled` numbers: verdict `slow`, say how far.
+4. Count restarts yourself; this screen has no line for them: `grep -h "start <task id> (" $WORK/logs/queue-*.log | wc -l`
+   for a task that is running at two checks in a row on different nodes. Started 3 times or more without a `done`
+   line: verdict `restarting`. Then look for `sampling continues:` after its last `start`. A higher number than at
+   the earlier start: it keeps its work, nodes are only short-lived. No such line although the earlier start ran for
+   over an hour, or the same number twice: the task does not keep its work. Report it as a finding with the task id,
+   the start count and the log lines.
+5. A training that restarts is normal when its `update N` rises between checks. The same update after two more
+   starts: finding.
+6. A report says what changed since the previous check, not only what the screen shows now.
+
+### 8.4 The verdict of a check: one word, with its evidence
+
+| Verdict | Evidence you must have read in this session |
+|---|---|
+| `advancing` | DONE (or the preparation number, or the saved rows of every restarted task) is higher than at the previous check |
+| `slow` | DONE is the same for 2 hours or more, and the progress text of a running task rose; say from what to what |
+| `restarting` | the same task id started again since the previous check; say how often and whether its saved amount rose |
+| `stopped` | no node is working, or everything left is STOPPED or waits for a STOPPED task |
+| `not checked` | you could not read the screen, the log or the file; say which |
+
+Never write "normal", "fine" or "no problem" without the numbers of two checks next to it. One screen alone proves
+nothing: the 12-16 screen looked the same at every check.
+
+### 8.5 What a check report looks like
+
+```
+check <n> · <time KST> · code <commit> · previous check <time KST>
+box now:      <first box line as printed>
+box before:   DONE <n> RUNNING <n> FAILED <n> · preparation <n of m>
+verdict:      <one word of 8.4> · <the evidence, with numbers>
+attention:    <every line as printed, or "none">
+restarts:     <task id · starts since the previous check · saved before -> now, or "none">
+nodes:        <working / idle / silent names; nodes on another code version>
+done by me:   <command, node, time; or "nothing">
+for you:      <what needs a human, one line each; or "nothing">
+```
+
+Keep your own table of checks (time and box numbers) in your notes or in the reports themselves, never in a file
+below the work directory.
