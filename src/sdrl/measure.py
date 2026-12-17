@@ -73,6 +73,8 @@ def _sample(runtime, prompts, seeds, settings, max_new, suffixes=None):
         early = ({"early_steps": n, "early_temperature": settings.get("early_temperature"),
                   "early_order": settings.get("early_order")} if settings["kind"] == "diffusion" else
                  {"early_tokens": n, "early_temperature": settings["early_temperature"]})
+        if settings["kind"] == "diffusion" and settings.get("early_start_fraction"):   # sft-diffusion-v0.7
+            early["early_start"] = int(round(float(settings["early_start_fraction"]) * settings["steps"]))
     if settings["kind"] == "diffusion":
         return runtime.sample(prompts, seeds, max_new=max_new, steps=settings["steps"],
                               temperature=settings["temperature"], top_p=settings.get("top_p"),

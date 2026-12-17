@@ -31,5 +31,6 @@
          "olmo_math": {"student": "tiny-other-student", "task": "gsm8k", "seeds": [1, 2]},
          "stage": {"trigger": "always", "problems": 4, "shard_problems_ar": 4}},
  "v06": {"task": "gsm8k", "alpha": 0.2, "k": 2, "judge": {"shard_problems": 4},
-         "supplement": {"from_base": 1, "check_problems": 3}}
+         "supplement": {"from_base": 1, "check_problems": 3}},
+ "v07": {"alpha": 0.2, "temperatures": [1.5]}
 }

@@ -55,7 +55,9 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           # sft-diffusion-v0.5 (docs/DESIGN-v0.5-additions-2026-12-16.md), after everything above
           ("v05-cross", "v0.5 cross judge", "tasks"), ("v05-pilot", "v0.5 pilot", "tasks"),
           ("v05-olmo", "v0.5 OLMo MATH", "tasks"), ("v05-generate", "v0.5 generation", "tasks"),
-          ("v05-students", "v0.5 students", "tasks"))
+          ("v05-students", "v0.5 students", "tasks"),
+          # sft-diffusion-v0.7 (docs/DESIGN-v0.7-noise-placement-2026-12-17.md), last
+          ("v07-pilot", "v0.7 noise placement", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s
@@ -1297,12 +1299,14 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "v05-olmo": "v0.5 OLMo student on MATH", "v05-generate": "v0.5 generation for the student controls",
               "v05-students": "v0.5 student controls",
               "v06-select": "v0.6 group and select the added solutions (many / few approaches, mixtures)",
-              "v06-students": "v0.6 students: does diversity help RL"}
+              "v06-students": "v0.6 students: does diversity help RL",
+              "v07-pilot": "v0.7 where the decoding noise is placed (early, middle, late, every step)"}
 
 
 def _study(block):
     return "v0.3" if block.startswith("v03") else "v0.4" if block.startswith("v04") else \
         "v0.5" if block.startswith("v05") else "v0.6" if block.startswith("v06") else \
+        "v0.7" if block.startswith("v07") else \
         "planned diffusion" if block.startswith("pd-") else "main study"
 
 

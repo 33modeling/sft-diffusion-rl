@@ -493,3 +493,21 @@ def test_v06_diversity_contrasts(finished):
     for part in ("sft-diffusion-v0.6", "H16 pass@1 GRPO B_HI-B_LO", "H17 pass@1 GRPO M_D-M_A", "gain B_HI - B_LO",
                  "check: approaches added"):
         assert part in text, part
+
+
+def test_v07_noise_placement(finished):
+    """sft-diffusion-v0.7 (src/sdrl/v07.py): the moved noise window is generated on the tiny Dream stand-in, judged and
+    tested; the stored settings carry the window, and the report has its section."""
+    ctx, tasks = finished[0], finished[1]
+    from sdrl.v07 import settings
+    keys = [s["key"] for s in settings(ctx.cfg)]
+    assert keys == ["dream-window-mid-f0.25-t1.5", "dream-window-late-f0.25-t1.5", "dream-window-all-t1.5"]
+    for key in keys:
+        assert ctx.complete(f"v07/pilot/judge/{key}") is not None
+    late = ctx.complete("v07/pilot/gen/dream-window-late-f0.25-t1.5/shard00")["settings"]
+    assert late["early_fraction"] == 0.25 and late["early_start_fraction"] == 0.75 and late["early_temperature"] == 1.5
+    every = ctx.complete("v07/pilot/gen/dream-window-all-t1.5/shard00")["settings"]
+    assert every["early_fraction"] == 1.0 and "early_start_fraction" not in every
+    t = ctx.complete("v07/pilot/test")
+    assert set(t["tests"]) == {"H18", "H19"} and t["temperatures"] == [1.5]
+    assert set(t["settings"]) == {t["base"], "dream-early-f0.25-t1.5", *keys}

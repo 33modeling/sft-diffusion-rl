@@ -92,7 +92,8 @@
   "2026-12-15 bug fix, no design change: decode leaves out ids the tokenizer has no token for (Dream's padded output rows sampled at T 1.2 failed pilot shards with a TypeError); AR sampling halves its batch on CUDA out of memory and runs the same rows again (rows draw with their own generators, responses unchanged; gen/ar shard181 had stopped); v04 hash of src/sdrl/runtime.py updated.",
   "2026-12-16 addition while the main study runs (sft-diffusion-v0.5; no v0.5 task had run, no student result was looked at): cross-generator novelty on stored solutions (H11a, H11b), left-to-right decoding of the fine-tuned Dream and the unperturbed setting against the any-order choice (H12a, H12b), AR rationalization and AR approach lists in the AR family (H13), the OLMo student on MATH (replication), student-level controls only when H2 of the primary study is supported (H14, H15a, H15b), a power table. No registered file changes: the settings are the new file configs/v05.json; every task of the main queue, the Planned Diffusion follow-up, v0.3 and v0.4 is unchanged; the v0.5 tasks are listed last. Analysis additions that read stored outputs only: the pass@k list per seed, the approach count per seed at tracked updates and its own count. Details: section v05, docs/DESIGN-v0.5-additions-2026-12-16.md.",
   "2026-12-16 addition while the main study runs (sft-diffusion-v0.6; no v0.6 task had run, no student result was looked at): does the diversity of the diffusion solutions help RL: B_HI against B_LO (one source, many against few approaches, H16) and M_D against M_A (AR' solutions completed with diffusion or plain AR, H17), stored solutions only. docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md; configs/v06.json; src/sdrl/v06.py.",
-  "2026-12-17 bug fix, no design change: long sampling tasks (evaluations, Dream shards) save finished batches about once an hour and continue from them after a node stops (src/sdrl/resume.py, measure.py); a training checkpoint survives a kill between its two files (train.py). Seeds, batches and samples are unchanged; v04 hash of src/sdrl/measure.py updated."
+  "2026-12-17 bug fix, no design change: long sampling tasks (evaluations, Dream shards) save finished batches about once an hour and continue from them after a node stops (src/sdrl/resume.py, measure.py); a training checkpoint survives a kill between its two files (train.py). Seeds, batches and samples are unchanged; v04 hash of src/sdrl/measure.py updated.",
+  "2026-12-17 addition while the main study runs (sft-diffusion-v0.7; no v0.7 task had run, no pilot decision or student result was looked at): where the decoding noise is placed. The early noise window of v0.4 (0.25 of the steps, T_e 1.5 and 2.0) is moved to the middle and the end of the denoising trajectory, and the noise is applied at every step; H18 approach count early > late, H19 accuracy early > every step (Holm over the pair, paired t over the pilot problems). No RL stage, no change to the data of any study. The sampler's changed window gets a start (DreamRuntime.sample early_start, measure._sample early_start_fraction): with start 0 the call and the stored settings are as before; v04 hashes of src/sdrl/runtime.py and src/sdrl/measure.py updated. The settings are the new file configs/v07.json; the v0.7 tasks are listed last. Details: section v07, docs/DESIGN-v0.7-noise-placement-2026-12-17.md."
  ],
  "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
  "planned_diffusion": {
@@ -274,8 +275,8 @@
    "src/sdrl/v04.py": "bf720f0689d357918c4afb8bebecdbac1b47f1d0aee5cb1f53d5d38ee4734b98",
    "src/sdrl/prompts.py": "993ba463b7b72dfb57633b223f28994f7e96e9f9d78750b328dfc201a03b61e3",
    "src/sdrl/dream_compat.py": "de95bc63a670197b4a03d7da2ba4e4dbe09aab371cfe727cab775c8b1c2d70fe",
-   "src/sdrl/runtime.py": "a218f36a283ac0e79589b1af39c368379e5ded18b7fab758ab7e4324c57f6075",
-   "src/sdrl/measure.py": "be1e7633817a2233a4cbbbed2707a2d7e718cbf6133f39249d87d10ac18d342e"
+   "src/sdrl/runtime.py": "e1541292a81b490f7c00eb679f408473479f3b4f38c01ff62df394cddbec7058",
+   "src/sdrl/measure.py": "f5fc802069e232f7ba8e6a160b3e00cd3ec8486108ff566d1bbdaf3e8e3c6c79"
   }
  },
  "v05": {
@@ -454,6 +455,43 @@
    "configs/v06.json": "1f2f03c0e718f444848394ef79dca1d585098f66054444db1b4aa75fa46ffad2",
    "src/sdrl/v06.py": "bcaec325f8f5366d546cc1f4f99bab5e60943915803984ce707ae0d4545483cc",
    "docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md": "92bfd27082a2ae1f7c0aa8d7c4f4298d4d74a1929e2b179aad9af3951e31e95d"
+  }
+ },
+ "v07": {
+  "registered": "2026-12-17, sft-diffusion-v0.7, while the main study runs; before any v0.7 task ran; no pilot decision or student result was looked at",
+  "registered_before_any_v07_run": true,
+  "design": "docs/DESIGN-v0.7-noise-placement-2026-12-17.md",
+  "code": "src/sdrl/v07.py; settings in configs/v07.json (read by grid.load_config after configs/main.json, configs/v05.json and configs/v06.json, which are unchanged)",
+  "scope": "hypotheses H1-H17, their conditions and every task of the main study, the Planned Diffusion follow-up, v0.3, v0.4, v0.5 and v0.6 are unchanged; the v0.7 tasks (v07/) are listed last (tests/test_v07.py); no RL stage",
+  "settings": "the main pilot's 200 MATH problems x 16 samples, the fine-tuned Dream generator, the Dream setting chosen by pilot/decide as base, the main judge; a window of 0.25 x steps denoising steps at token temperature T_e in {1.5, 2.0}: early (the v0.4 setting dream-early-f0.25-t<T_e>, not generated again), mid (centred), late (the last steps), all (every step)",
+  "hypotheses": {
+   "H18": {
+    "comparison": "early > late",
+    "metric": "approach count per problem (judge groups), mean over the temperatures, problems with >= min_correct judged solutions in both settings",
+    "test": "one-sided paired t over the pilot problems, Holm over {H18, H19}, alpha 0.05"
+   },
+   "H19": {
+    "comparison": "early > all steps",
+    "metric": "accuracy per problem (verified share of the 16 samples), mean over the temperatures, all pilot problems",
+    "test": "one-sided paired t over the pilot problems, Holm over {H18, H19}, alpha 0.05"
+   }
+  },
+  "recorded_without_decision": "accuracy, approach count and approach count per verified solution of every setting and of the base; mid against early and late; early minus all in approach count; early minus late in accuracy",
+  "planned_gpu_hours": {
+   "generation": 74.9,
+   "judge_and_test": 1.6,
+   "total": 76.5,
+   "note": "estimates, not measurements"
+  },
+  "literature": [
+   "2605.19376",
+   "2601.22629",
+   "2608.29188"
+  ],
+  "files_sha256": {
+   "configs/v07.json": "2d492131c79d62602a5c4394e853480dceecd674a9975132e75ce84274681069",
+   "src/sdrl/v07.py": "d168fb3780e6e945d2ada85b9e88513cb5abeaff1820432711ed774a2756d1c7",
+   "docs/DESIGN-v0.7-noise-placement-2026-12-17.md": "3f8af6b44226d77a30808801918b3837b0fbde33d2df1a95e726a396c4464eb5"
   }
  }
 }

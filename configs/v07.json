@@ -1,0 +1,9 @@
+{
+ "v07": {
+  "note": "sft-diffusion-v0.7 (registered 2026-12-17 before any v0.7 run; docs/DESIGN-v0.7-noise-placement-2026-12-17.md, configs/prereg.json v07, src/sdrl/v07.py). Read by grid.load_config after configs/main.json, configs/v05.json and configs/v06.json, which are unchanged. The early noise window of v0.4 moved to the middle and the end of the denoising trajectory, and noise at every step; pilot problems, generator, base setting and judge as in the main pilot. No RL stage.",
+  "enabled": true,
+  "alpha": 0.05,
+  "fraction": 0.25,
+  "temperatures": [1.5, 2.0]
+ }
+}

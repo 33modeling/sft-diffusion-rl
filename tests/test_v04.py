@@ -33,7 +33,7 @@ FIRST = {"decision": {"diffusion": {"chosen": "dream-entropy-at0-t1"}, "ar_prime
 
 def test_queue_v04_between_main_and_v03_and_counts(ctx):
     from sdrl.grid import Context, build_queue
-    drop = lambda tasks: [t for t in tasks if not t["id"].startswith(("v05/", "v06/"))]   # noqa: E731  (test_v05.py, test_v06.py)
+    drop = lambda tasks: [t for t in tasks if not t["id"].startswith(("v05/", "v06/", "v07/"))]   # noqa: E731  (test_v05.py, test_v06.py, test_v07.py)
     q = drop(build_queue(ctx))
     off = Context({**ctx.cfg, "v04": {**ctx.cfg["v04"], "enabled": False}}, root=ROOT)
     off.runs = ctx.runs

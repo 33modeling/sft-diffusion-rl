@@ -249,6 +249,11 @@ def analyze(ctx):
         out["v06"] = v06.analysis(ctx, values, alpha)
     except Exception as e:
         out["v06"] = {"error": f"{type(e).__name__}: {e}"[:300]}
+    try:   # sft-diffusion-v0.7 (registered 2026-12-17): its own section; an error here never breaks the report
+        from . import v07
+        out["v07"] = v07.analysis(ctx, values, alpha)
+    except Exception as e:
+        out["v07"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     try:   # sft-diffusion-v0.5 (registered 2026-12-16): its own section; an error here never breaks the report
         out["v05"] = v05.analysis(ctx, values, alpha)
         if out["v05"] is not None:
@@ -737,6 +742,12 @@ def report_text(result):
         lines += ["\n== sft-diffusion-v0.5", f"  analysis error: {r5['error']}"]
     elif "v05" in result:
         lines += v05.text(r5, (r5 or {}).get("power"))
+    from . import v07
+    r7 = result.get("v07")
+    if r7 and r7.get("error"):
+        lines += ["\n== sft-diffusion-v0.7", f"  analysis error: {r7['error']}"]
+    elif "v07" in result:
+        lines += v07.text(r7)
     lines.append("\n== generators")
     for k, v in result["generators"].items():
         lines.append(f"  {k}: {json.dumps(v, default=str)[:1500]}")

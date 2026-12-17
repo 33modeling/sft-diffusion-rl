@@ -449,7 +449,7 @@ class DreamRuntime(Base):
 
     @torch.no_grad()
     def sample(self, prompts, seeds, *, max_new, steps, temperature, top_p, alg, alg_temp, batch_seqs=32,
-               suffixes=None, early_steps=0, early_temperature=None, early_order=None):
+               suffixes=None, early_steps=0, early_temperature=None, early_order=None, early_start=0):
         """Responses of length max_new decoded in `steps` steps; [{"response_ids", "finished"}] in input order.
         seeds: one per prompt; the batch seed is the first member's seed. suffixes: per prompt the token ids fixed at
         the end of the generation region (answer-conditioned infilling), or None; such a response is
@@ -461,7 +461,8 @@ class DreamRuntime(Base):
         before Dream divides them by temperature, so top-p and the confidence see the early temperature), and with
         early_order "random" the positions committed in those steps are chosen at random (the confidence of every
         masked position is replaced by the log of a float64 uniform draw; dream_compat.STEP). Later steps are
-        Dream's own."""
+        Dream's own. early_start > 0 (sft-diffusion-v0.7, docs/DESIGN-v0.7-noise-placement-2026-12-17.md): the changed
+        steps are early_start .. early_start + early_steps - 1 instead of the first ones."""
         settings = {"max_new_tokens": int(max_new), "steps": int(steps), "temperature": float(temperature),
                     "top_p": top_p, "alg": alg, "alg_temp": alg_temp}
         early_steps = int(early_steps or 0)
@@ -471,6 +472,8 @@ class DreamRuntime(Base):
             raise ValueError("an early temperature needs a base temperature > 0")
         self._early = {"steps": early_steps, "temperature": early_temperature, "order": early_order,
                        "base": float(temperature)} if early_steps else None
+        if self._early and int(early_start or 0):   # the key exists only for a shifted window: every earlier
+            self._early["start"] = int(early_start)   # setting keeps its record (and its saved batches, resume.py)
         out = [None] * len(prompts)
         self.model.eval()
         groups = [list(range(len(prompts)))]
@@ -543,7 +546,8 @@ class DreamRuntime(Base):
             from .dream_compat import STEP
 
             def early_logits(step, x, logits, early=early):
-                inside = step is not None and step < early["steps"]
+                first = early.get("start", 0)
+                inside = step is not None and first <= step < first + early["steps"]
                 STEP["random_order"] = bool(inside and early["order"] == "random")
                 if inside and early["temperature"] is not None:
                     logits = logits * (early["base"] / float(early["temperature"]))

@@ -75,7 +75,7 @@ def load_config(path=None, overrides=None):
     # sft-diffusion-v0.5: its settings are a file of their own (configs/v05.json, section "v05" only), read right
     # after main.json, so configs/main.json stays as registered and every command keeps its --config value
     # (v0.6 likewise: configs/v06.json, section "v06" only)
-    for name in ("v05", "v06"):
+    for name in ("v05", "v06", "v07"):   # v0.7: configs/v07.json, section "v07" only
         added = default.with_name(f"{name}.json")
         if added.exists():
             cfg = deep_update(cfg, {name: read_json(added)[name]})
@@ -479,6 +479,14 @@ def build_queue(ctx):
         out += v05_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v05/queue-error", "v05-pilot", "v05_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v0.7 (docs/DESIGN-v0.7-noise-placement-2026-12-17.md, src/sdrl/v07.py, configs/v07.json):
+    # last, so no earlier task changes its place. Same error rule.
+    try:
+        from .v07 import v07_tasks
+        out += v07_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v07/queue-error", "v07-pilot", "v07_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -916,6 +924,11 @@ def v05_executors():
     return EXECUTORS
 
 
+def v07_executors():
+    from .v07 import EXECUTORS
+    return EXECUTORS
+
+
 class NotReady(ModelWait):
     """An input appeared after the queue was listed (e.g. the pilot decision); not a failure: retried later."""
 
@@ -937,7 +950,7 @@ def execute(ctx, t):
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
            "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
-           **v06_executors()}[t["kind"]]
+           **v06_executors(), **v07_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -1186,8 +1199,9 @@ def judge_sets(ctx, p):
     (on: pilot | pd-pilot | v04-pilot | eval | track)."""
     from .measure import read_rows
     cfg = ctx.cfg
-    if p["on"] in ("pilot", "pd-pilot", "v04-pilot", "v05-pilot"):   # pd-pilot: Planned Diffusion; v04-pilot: v0.4
-        prefix = {"pd-pilot": "planned/pilot", "v04-pilot": "v04/pilot", "v05-pilot": "v05/pilot"}.get(p["on"], "pilot")
+    if p["on"] in ("pilot", "pd-pilot", "v04-pilot", "v05-pilot", "v07-pilot"):   # pd-pilot: Planned Diffusion; v04-pilot: v0.4
+        prefix = {"pd-pilot": "planned/pilot", "v04-pilot": "v04/pilot", "v05-pilot": "v05/pilot",
+                  "v07-pilot": "v07/pilot"}.get(p["on"], "pilot")
         rows = []
         for kk in range(len(pilot_shards(ctx))):
             rows += read_rows(ctx.runs / PAIR / f"{prefix}/gen/{p['key']}/shard{kk:02d}" / "samples.jsonl.gz")

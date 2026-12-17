@@ -157,6 +157,15 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v0.7: where the decoding noise is placed (registered 2026-12-17)
+
+docs/DESIGN-v0.7-noise-placement-2026-12-17.md, settings in configs/v07.json. Listed last in the queue (ids `v07/...`,
+block `v07-pilot`), run by the same commands. The early noise window of v0.4 (0.25 of the denoising steps at token
+temperature 1.5 or 2.0) is moved to the middle and to the end of the trajectory, and applied at every step: six new
+Dream settings on the 200 pilot problems, no student and no RL stage. H18: approach count, early minus late, is
+greater than 0. H19: accuracy, early minus every step, is greater than 0. Holm over {H18, H19}, paired t over
+problems. Planned cost 76.5 GPU-hours. Not yet run on the H100.
+
 ## sft-diffusion-v0.6: does the diversity of the diffusion solutions help RL (registered 2026-12-16)
 
 docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md (Korean), settings in configs/v06.json. Listed after the main study
@@ -177,8 +186,8 @@ About 136 GPU-h (estimate). The manuscript calls the conditions B+, B-, M_D, M_A
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
                 analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions),
                 v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines),
-                v06.py (v0.6 diversity contrasts)
-    configs/    main.json, v05.json and v06.json (v0.5, v0.6 settings, read after main.json), h100.json (pins), smoke.json (tiny
+                v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement)
+    configs/    main.json, v05.json, v06.json and v07.json (v0.5, v0.6, v0.7 settings, read after main.json), h100.json (pins), smoke.json (tiny
                 settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)
