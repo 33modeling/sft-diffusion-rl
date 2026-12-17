@@ -45,10 +45,13 @@ the Dream pilot once more with answer-conditioned infilling; if that fails too, 
 outcome is recorded as negative. The code decides; you only read the file.
 
 **Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.6,
-v0.4, v0.3, v0.5):
+v0.4, v0.3, v0.5, v0.7):
 - Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
   Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
   evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
+- v0.7 (`docs/DESIGN-v0.7-noise-placement-2026-12-17.md`; ids `v07/...`; always listed, last in the queue, waits
+  for `pilot/decide` and the v0.4 pilot): 55 preparation-type tasks (screen block `v0.7 noise placement`), no
+  experiments row; its result is the `== sft-diffusion-v0.7` part of the report (H18, H19).
 - v0.6 (`docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md`; ids `v06/...`; always listed, waits for `select/math/g1`):
   32 experiments on stored solutions (conditions `B_HI`, `B_LO`, `M_D`, `M_A`; screen row `v0.6 ...`) that test whether
   the diversity of the diffusion solutions helps RL (H16, H17).
@@ -123,7 +126,7 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
   with no progress record for 30 min or no lease heartbeat for 5 min. Then one line per working node: its tasks as
   `preparation (<stage>)` or `<student> <dataset> (<step>)`; steps are SFT, SFT eval, RL, RL eval, curve.
-- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 ` prefixes for follow-ups; finished
+- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 `, `v0.7 ` prefixes for follow-ups; finished
   rows fold into `finished (N stages)`). `finish` stays `unknown` until finished tasks give a measured speed.
 - **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
   one of their own tasks on a GPU or restarting by itself; `+ N preparation tasks` = shared preparation on GPUs now,
@@ -312,3 +315,49 @@ for you:      <what needs a human, one line each; or "nothing">
 
 Keep your own table of checks (time and box numbers) in your notes or in the reports themselves, never in a file
 below the work directory.
+
+## 9. Results report (you run it and send the numbers)
+
+The human does not log in to read results. Producing the report file and sending its content is your task.
+
+When:
+- whenever the human asks for results or numbers;
+- at a check where a preparation stage or an experiments row finished since your last results report, at most once
+  every 6 hours;
+- at `ALL DONE`, once;
+- before a restart of case R3 (section 5), as before.
+
+How (CPU only, starts nothing on GPUs, safe to repeat; never two at the same time):
+1. `bash scripts/run.sh report`. It rewrites `runs/analysis/analysis.json` and `intermediate.jsonl` and writes
+   `$WORK/logs/report-<host>-<YYYYmmdd-HHMM>.txt`; it prints the path.
+2. List its parts: `grep -n "^== " <file>`. Read the parts you send with `sed -n '<from>,<to>p' <file>`; do not
+   print the whole file.
+3. Send, in this order: the file path and the title line of its status part (time, code); the box lines; the
+   `== pilot decision` part (chosen settings and the diversity check) once it exists; from `== analysis` every
+   hypothesis line (H1 to H4 and the secondary lines) with mean difference, p-value and verdict; then the same lines
+   of each follow-up part that has finished runs (`== Planned Diffusion follow-up`, `== sft-diffusion-v0.3` to
+   `== sft-diffusion-v0.7`). Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
+
+Rules for the results you send:
+- Copy numbers, test lines and verdict words exactly as the file prints them, with the file path next to them. Never
+  compute a mean, a difference or a percentage yourself, and never round.
+- A value the file prints as missing stays missing: write the word it prints (`incomplete`, `not finished yet`, `-`). Do not fill it from the
+  status screen, from an older report or from a log.
+- Do not judge the outcome ("the method works", "the hypothesis failed"). The file states each registered test and
+  its verdict; you pass them on.
+- Say which runs the numbers cover: copy the done/total counts from the title or status part of the same file. A
+  table from a half-finished stage is labelled as such.
+- If the command fails or the file lacks the results part, copy the error lines and the command's last 20 lines.
+  Do not rerun it more than once, and change nothing to make it pass.
+
+What a results report looks like:
+
+```
+results <time KST> · code <commit> · file <path>
+covers:   <box line as printed>
+pilot:    <chosen diffusion and AR settings; diversity check line>
+H1 ...:   <line as printed, with its verdict>
+...
+follow-ups: <part name: its hypothesis lines, or "not finished yet">
+errors:   <analysis error lines, or "none">
+```
