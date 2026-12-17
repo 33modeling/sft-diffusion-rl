@@ -56,6 +56,10 @@ v0.4, v0.3, v0.5, v0.7, v0.8):
   `select/math/g1`): 16 experiments on stored solutions (conditions `P1`, `P2`; screen row `v0.8 ...`) that test how
   many distinct solutions per problem the student needs before RL (H20, H21). Its report part
   `== sft-diffusion-v0.8` also prints the coverage at N samples from stored judgments (no task, no test).
+  Preparation line `v0.8 path-count data` = the one task `v08/select/paths/...` that writes the `P1` and `P2`
+  lists; in `--full` the 112 tasks of the 16 experiments are the stage `v0.8 path-count runs`. The control is
+  condition `B` of the primary study: those runs are read, never run again, so H20 prints `incomplete` until
+  the primary `B` runs of the same seeds are done as well.
 - v0.6 (`docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md`; ids `v06/...`; always listed, waits for `select/math/g1`):
   32 experiments on stored solutions (conditions `B_HI`, `B_LO`, `M_D`, `M_A`; screen row `v0.6 ...`) that test whether
   the diversity of the diffusion solutions helps RL (H16, H17).
@@ -219,6 +223,8 @@ log ending in `stopping this worker`, `no task found`, or anything this guide do
 | idle reason `parked after failures`, `STOP REQUESTED`, or a `✗` line (`summary does not add up`, `screen counts disagree`) | Report the line as printed, with the failure records if any; change nothing and wait. |
 | `health`: `<node> ... runs code X, this checkout is Y`, or `disk free ...` with "tasks refuse to start below 30 GB" | Report the line; updating code and freeing disk are the human's steps. |
 | a `PD ` row or a `v0.4 ` row appears in the experiments table | A registered trigger fired. Report it with `runs/sdrl/planned/trigger.json` or `runs/sdrl/v04/decision.json`. |
+| a `<name>/queue-error` task is STOPPED (`v08/queue-error`, `v07/queue-error`, ...) | That follow-up could not be listed (code or its `configs/<name>.json`); the main study and the other follow-ups go on. Report the error line; never edit the config and never restart for it. |
+| a `v0.8 ` row shows 0 running while primary rows run | Normal: v0.8 is last in the queue and waits for `select/math/g1`. Report it as waiting. |
 | `ALL DONE` | Run `report` and give its path. Quote results only from that file. |
 
 ## 7. How to report to the human
@@ -340,7 +346,9 @@ How (CPU only, starts nothing on GPUs, safe to repeat; never two at the same tim
    `== pilot decision` part (chosen settings and the diversity check) once it exists; from `== analysis` every
    hypothesis line (H1 to H4 and the secondary lines) with mean difference, p-value and verdict; then the same lines
    of each follow-up part that has finished runs (`== Planned Diffusion follow-up`, `== sft-diffusion-v0.3` to
-   `== sft-diffusion-v0.7`). Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
+   `== sft-diffusion-v0.8`). Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
+   From `== sft-diffusion-v0.8` send H20 and H21, then the `coverage at N` rows as printed, under the word
+   `recorded` (or its `not available: ...` line).
 
 Rules for the results you send:
 - Copy numbers, test lines and verdict words exactly as the file prints them, with the file path next to them. Never
@@ -349,6 +357,8 @@ Rules for the results you send:
   status screen, from an older report or from a log.
 - Do not judge the outcome ("the method works", "the hypothesis failed"). The file states each registered test and
   its verdict; you pass them on.
+- Lines the file marks `recorded`, `unadjusted`, `exploratory` or `no test` have no verdict. Send them under that
+  word, after the hypothesis lines, and never write `supported` or `not supported` next to them.
 - Say which runs the numbers cover: copy the done/total counts from the title or status part of the same file. A
   table from a half-finished stage is labelled as such.
 - If the command fails or the file lacks the results part, copy the error lines and the command's last 20 lines.
