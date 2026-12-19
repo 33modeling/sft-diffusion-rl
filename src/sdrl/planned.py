@@ -524,6 +524,9 @@ class PlannedSampler:
         while not all(x.finished or x.mode == "done" for x in rows) and steps < limit:
             steps += 1
             hidden = rt.hidden(ids, attention(types, iters, chunks, dense=dense), positions_of(types))
+            # rows that enter diffusion during this step's plan are denoised from the next forward on (their scaffold
+            # was not in this forward)
+            body_rows = [r for r, x in enumerate(rows) if x.mode == "denoise"]
             # AR mode: the next token from the last written position
             plan_rows = [r for r, x in enumerate(rows) if x.mode == "plan"]
             if plan_rows:
@@ -537,7 +540,6 @@ class PlannedSampler:
                 for r, tok in zip(plan_rows, toks):
                     self._plan_token(r, rows[r], tok, ids, types, iters, chunks, stops, plan_tokens)
             # diffusion mode: one slot per unfinished chunk, highest negative entropy first
-            body_rows = [r for r, x in enumerate(rows) if x.mode == "denoise"]
             if body_rows:
                 picks = []
                 for r in body_rows:

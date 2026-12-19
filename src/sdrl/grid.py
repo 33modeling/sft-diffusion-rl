@@ -92,6 +92,15 @@ def task(id, block, kind, deps=(), hours=0., gpus=1, **params):
             "params": params}
 
 
+def stale_annotation(id, record):
+    """A Planned Diffusion annotate shard recorded under an older annotation prompt (pd-annotate-v2): not done and not a
+    finished dependency until it is made again."""
+    if not str(id).startswith("planned/annotate/"):
+        return False
+    from .planned import PROMPT_VERSION
+    return (record or {}).get("prompt_version") != PROMPT_VERSION
+
+
 class Context:
     def __init__(self, cfg, *, root=None):
         self.cfg = cfg
@@ -142,9 +151,8 @@ class Context:
             return True
         if (self.dir(t) / "COMPLETE.json").exists():
             if t.get("kind") == "pd_annotate":       # annotations of an older prompt are made again (pd-annotate-v2)
-                from .planned import PROMPT_VERSION
                 try:
-                    if read_json(self.dir(t) / "COMPLETE.json").get("prompt_version") != PROMPT_VERSION:
+                    if stale_annotation(t["id"], read_json(self.dir(t) / "COMPLETE.json")):
                         return False
                 except (OSError, ValueError):
                     return False
@@ -159,7 +167,10 @@ class Context:
         path = self.runs / PAIR / id / "COMPLETE.json"
         if not path.exists():
             return None
-        cache[id] = read_json(path)
+        record = read_json(path)
+        if stale_annotation(id, record):      # same rule as done(): an older annotate shard is not a finished dep
+            return None
+        cache[id] = record
         return cache[id]
 
     # optional studies (OLMo): a student that cannot be downloaded is recorded and its study leaves the queue
@@ -1856,6 +1867,7 @@ def dream_tokenizer(ctx):
 def run_pd_annotate(ctx, t, out):
     """Annotate the references of one pool shard that are in the Dream generator's SFT data (gen-sft/diffusion)."""
     import inspect
+    from . import resume
     from .planned import PROMPT_VERSION, render_annotation, validate
     from .util import read_jsonl
     p, cfg = t["params"], ctx.cfg
@@ -1911,9 +1923,7 @@ def run_pd_annotate(ctx, t, out):
             rows.append({"pid": i, "ok": iterations is not None, "reason": reason, "raw": text,
                          "iterations": iterations, "retried": retried[k], "prompt_version": PROMPT_VERSION})
         ctx.check_lease()
-        with open(partial, "a") as handle:
-            for r in rows:
-                handle.write(json.dumps(r, ensure_ascii=False) + "\n")
+        resume.append(partial, rows)      # mends a line torn by a kill before appending
         for r in rows:
             done[r["pid"]] = r
         ctx.report(stage="annotating", done=len(done), total=len(ids))
@@ -1933,7 +1943,7 @@ def run_pd_annotate(ctx, t, out):
 def run_pd_gen_sft(ctx, t, out):
     """The PD generator: Dream + a fresh LoRA adapter with the Dream generator's settings and number of updates, on the
     kept annotated references (Eq. 10 loss, attention of planned.py)."""
-    from .planned import Codec, build_example
+    from .planned import PROMPT_VERSION, Codec, build_example
     from .train import SFTRun
     from .util import read_jsonl
     p, cfg = t["params"], ctx.cfg
@@ -1941,7 +1951,13 @@ def run_pd_gen_sft(ctx, t, out):
     tn = p["task"]
     ann = []
     for kk in range(len(annotate_shards(ctx, tn))):
-        ann += read_jsonl(ctx.runs / PAIR / f"planned/annotate/{tn}/shard{kk:02d}" / "annotations.jsonl")
+        sid = f"planned/annotate/{tn}/shard{kk:02d}"
+        if ctx.complete(sid) is None:
+            raise NotReady(f"{sid} is not finished under annotation prompt {PROMPT_VERSION}")
+        ann += read_jsonl(ctx.runs / PAIR / sid / "annotations.jsonl")
+    old = [a["pid"] for a in ann if a.get("prompt_version") != PROMPT_VERSION]
+    if old:
+        raise NotReady(f"{len(old)} annotations of {tn} are not of annotation prompt {PROMPT_VERSION} (first {old[0]})")
     kept = [a for a in ann if a["ok"]]
     share = len(kept) / len(ann) if ann else 0.
     if share < float(P["min_kept"]):

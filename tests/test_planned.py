@@ -356,13 +356,16 @@ def test_recorded_trigger_persists_and_disabled_means_never(ctx):
 
 def test_annotation_kept_below_half_stops_with_a_message(ctx):
     from sdrl.grid import PlannedStop, annotate_shards, build_queue, run_pd_gen_sft
-    from sdrl.util import write_jsonl
+    from sdrl.planned import PROMPT_VERSION
+    from sdrl.util import write_json, write_jsonl
     n = len(annotate_shards(ctx, "math"))
     for kk in range(n):
         d = ctx.runs / "sdrl" / f"planned/annotate/math/shard{kk:02d}"
         d.mkdir(parents=True, exist_ok=True)
         write_jsonl(d / "annotations.jsonl", [{"pid": f"p{kk}-{i}", "ok": i < 4, "reason": None if i < 4 else
-                                               "text changed", "iterations": None} for i in range(10)])
+                                               "text changed", "iterations": None, "prompt_version": PROMPT_VERSION}
+                                              for i in range(10)])
+        write_json(d / "COMPLETE.json", {"prompt_version": PROMPT_VERSION})
     t = {"id": "planned/gen-sft/math", "params": {"task": "math"}}
     with pytest.raises(PlannedStop, match="40.0%"):
         run_pd_gen_sft(ctx, t, ctx.runs / "x")
