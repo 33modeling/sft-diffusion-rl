@@ -52,6 +52,12 @@ response would exceed max_new. The text is the chunk bodies without fill tokens,
 
 Annotation: Qwen3-14B (the approach judge's model, thinking off, greedy) marks up existing correct solutions (MATH
 training references) without changing them; validate() keeps only well-formed annotations.
+pd-annotate-v2 (2026-12-19): with v1 the annotator had to copy the solution and 55% of the MATH annotations changed the
+text (25.5% kept, below the 50% stop). v2 never asks for a copy: the solution is split here into numbered sentences
+(split_units, only at whitespace, so joining them gives the original back), the annotator returns groups of sentence
+numbers with a label ("1-3: factor quadratic", "SYNC"), and render_annotation() builds the v1 markup from the original
+sentences. Rejected annotations get one more try with the reason (retry_messages). validate() and its rules are
+unchanged.
 """
 from __future__ import annotations
 
@@ -73,7 +79,7 @@ MAX_TOPIC_WORDS = 3
 NONE, PROMPT, PLAN, TAG, BODY = 0, 1, 2, 3, 4
 GENERIC_TOPIC = re.compile(r"^(step|part|stage|section|chunk|piece|segment)\s*\d*$|^(solution|answer|work|text)$",
                            re.I)
-PROMPT_VERSION = "pd-annotate-v1"
+PROMPT_VERSION = "pd-annotate-v2"
 
 ANNOTATE_TEMPLATE = (
     "Below is a math problem and a correct worked solution. Mark up the solution for a writer that first lists short "
@@ -96,14 +102,108 @@ ANNOTATE_TEMPLATE = (
     "</async>\n<async topic=\"final answer\">The answer is $\\boxed{{6}}$.</async>\n\n"
     "Problem:\n{problem}\n\nSolution:\n{solution}\n\nWrite only the marked-up solution.")
 
+ANNOTATE_TEMPLATE_V2 = (
+    "Below is a math problem and a correct worked solution split into numbered sentences. Group the sentences into "
+    "consecutive pieces for a writer that first lists short topic labels for the parts of a solution and then writes "
+    "those parts. Do not copy or rewrite the solution; answer only with lines of this form:\n"
+    "FIRST-LAST: LABEL   (or N: LABEL for a piece of one sentence)\n"
+    "SYNC                (a line of its own between two pieces)\n"
+    "Rules:\n"
+    "1. The pieces cover sentences 1 to {last} in order, each sentence in exactly one piece.\n"
+    "2. LABEL names the method or step of that piece in 1 to 3 words, specific to this problem (for example "
+    "factor quadratic, apply Vieta, count complements), never a generic label such as step 1 or part 2. Count the "
+    "words: 4 words is too many.\n"
+    "3. Each piece has at least 5 words in total, except that the last piece may be a short final answer line; join a "
+    "short sentence to its neighbour.\n"
+    "4. Write SYNC between two pieces only where the later pieces cannot be written without the result of the "
+    "earlier ones. Use it sparingly.\n\n"
+    "Example.\nSentences:\n[1] The roots satisfy $x^2-5x+6=0$, which factors as $(x-2)(x-3)=0$.\n"
+    "[2] So the roots are $2$ and $3$, and their product is $6$.\n[3] The answer is $\\boxed{{6}}$.\n"
+    "Answer:\n1: factor quadratic\nSYNC\n2: multiply roots\n3: final answer\n\n"
+    "Problem:\n{problem}\n\nSentences:\n{sentences}\n\nAnswer:")
+
+_MATH = re.compile(r"\\begin\{([A-Za-z]+\*?)\}.*?\\end\{\1\}|\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\$[^$]*\$", re.S)
+_GROUP = re.compile(r"^\[?\s*(\d+)\s*\]?\s*(?:[-–—]|to)\s*\[?\s*(\d+)\s*\]?\s*[:|]\s*(.+?)\s*$|"
+                    r"^\[?\s*(\d+)\s*\]?\s*[:|]\s*(.+?)\s*$", re.I)
+_SYNC_LINE = re.compile(r"^<?\s*sync\s*/?\s*>?$", re.I)
+
+
+def split_units(solution):
+    """Sentences of a solution, split only at whitespace after . ! ? : or at a line break, never inside $..$, $$..$$,
+    \\[..\\], \\(..\\) or \\begin{env}..\\end{env}. " ".join(units) equals the solution after norm_space."""
+    text = str(solution).strip()
+    inside = [False] * len(text)
+    for m in _MATH.finditer(text.replace("\\$", "\0\0")):     # an escaped dollar (money) opens no math
+        for k in range(m.start(), m.end()):
+            inside[k] = True
+    units, start = [], 0
+    for m in re.finditer(r"\s+", text):
+        a = m.start()
+        if a == 0 or inside[a]:            # whitespace inside a math span
+            continue
+        if "\n" in m.group(0) or text[a - 1] in ".!?:" and not inside[a - 1]:
+            piece = text[start:a].strip()
+            if piece:
+                units.append(piece)
+            start = m.end()
+    tail = text[start:].strip()
+    if tail:
+        units.append(tail)
+    return units
+
+
+def render_annotation(solution, answer):
+    """Annotator answer -> v1 markup built from the original sentences (so the text cannot change), or raise
+    ValueError naming the problem. An answer that is already v1 markup (contains <async) is returned as it is."""
+    answer = re.sub(r"<think>.*?</think>", "", str(answer), flags=re.S).strip().strip("`").strip()
+    if "<async" in answer:
+        return answer
+    units = split_units(solution)
+    out, nxt = [], 1
+    for line in answer.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if _SYNC_LINE.match(line):
+            out.append(SYNC)
+            continue
+        m = _GROUP.match(line)
+        if not m:
+            raise ValueError(f"line not of the form FIRST-LAST: LABEL ({line[:40]!r})")
+        a, b, label = (int(m.group(1)), int(m.group(2)), m.group(3)) if m.group(1) else \
+            (int(m.group(4)), int(m.group(4)), m.group(5))
+        if a != nxt or b < a or b > len(units):
+            raise ValueError(f"sentences {a}-{b} do not continue from {nxt} (of {len(units)})")
+        label = label.strip().strip('"\'').replace('"', "'")
+        out.append(f'<async topic="{label}">' + " ".join(units[a - 1:b]) + "</async>")
+        nxt = b + 1
+    if nxt != len(units) + 1:
+        raise ValueError(f"sentences {nxt}-{len(units)} not covered")
+    return "\n".join(out)
+
+
+def numbered(solution):
+    return "\n".join(f"[{k + 1}] {u}" for k, u in enumerate(split_units(solution)))
+
+
+def retry_messages(problem_text, solution, previous, reason):
+    """One more try for a rejected annotation: the first prompt, the rejected answer and the reason."""
+    return annotate_messages(problem_text, solution) + [
+        {"role": "assistant", "content": str(previous or "").strip()},
+        {"role": "user", "content": f"This answer was rejected: {reason}. Answer again in the same form, following "
+                                    "rules 1-3 exactly (labels of 1 to 3 words, pieces of at least 5 words)."}]
+
+
 _PIECE = re.compile(r"<async\s+topic\s*=\s*\"([^\"]*)\"\s*>(.*?)</async>|(<sync\s*/>)", re.S)
 _ENTRY = re.compile(re.escape(PROMISE_OPEN) + re.escape(TOPIC_OPEN) + r"(.*?)" + re.escape(TOPIC_CLOSE)
                     + r"\s*(\d+)\s*" + re.escape(PROMISE_CLOSE), re.S)
 
 
 def annotate_messages(problem_text, solution):
-    return [{"role": "user", "content": ANNOTATE_TEMPLATE.format(problem=problem_text.strip(),
-                                                                 solution=solution.strip())}]
+    """pd-annotate-v2 prompt (ANNOTATE_TEMPLATE is the v1 prompt, kept for the record)."""
+    return [{"role": "user", "content": ANNOTATE_TEMPLATE_V2.format(problem=problem_text.strip(),
+                                                                    last=len(split_units(solution)),
+                                                                    sentences=numbered(solution))}]
 
 
 def norm_space(text):

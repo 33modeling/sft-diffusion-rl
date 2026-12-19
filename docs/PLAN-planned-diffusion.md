@@ -76,3 +76,11 @@ Dream이 내는 다양성은 토큰 단위 샘플링 잡음에 가깝다 (TAPS, 
 - 설정 `configs/main.json` "planned", 등록 `configs/prereg.json` "planned_diffusion", 설계 사본 `docs/DESIGN.md` Part 5.
 - 코드 `src/sdrl/planned.py`, `src/sdrl/grid.py` (Planned Diffusion 절), `src/sdrl/train.py` (objective "planned"), `src/sdrl/analysis.py` (`planned_analysis`, 보고서 절), `src/sdrl/status.py` (PD 단계 이름).
 - 테스트 `tests/test_planned.py`, `tests/test_planned_e2e.py`.
+
+## 변경 2026-12-19: 주석 프롬프트 pd-annotate-v2
+
+- **무엇이 있었나**: H100에서 pd-annotate-v1로 MATH 6,828문제를 주석한 결과 1,743개(25.5%)만 남아 등록된 50% 기준에 못 미쳐 `planned/gen-sft/math`가 PlannedStop으로 멈췄다. 버린 이유는 원문이 바뀜(text changed) 3,795개(55%), 주제 단어 수 초과 1,081개(16%), 조각 단어 수 186개, 형식·길이 21개였다.
+- **원인**: v1은 Qwen3-14B에게 풀이를 한 글자도 바꾸지 말고 베끼며 태그만 넣으라고 했다. 긴 풀이를 그대로 베끼는 일을 모델이 지키지 못했다.
+- **바꾼 것**: v2는 풀이를 베끼게 하지 않는다. 코드가 풀이를 공백에서만 문장 단위로 나눠 번호를 붙이고(수식 `$..$`, `$$..$$`, `\[..\]`, `\begin..\end` 안에서는 나누지 않음), 모델은 `1-3: 라벨`과 `SYNC` 줄만 쓴다. 코드가 원문 문장으로 v1 형식 주석을 만든다. 그래서 원문이 바뀌는 일은 생길 수 없다. 거절된 주석은 거절 이유를 붙여 한 번 더 묻는다.
+- **바꾸지 않은 것**: 검증 규칙(주제 1–3단어·일반 라벨 금지, 조각 5단어 이상, 조각 200 Dream 토큰 이하, N은 코드가 계산)과 50% 중단 기준, 주석 모델(Qwen3-14B, thinking off, greedy)은 등록 그대로다.
+- **다시 돌리기**: 기존 `bash scripts/run.sh` 그대로. prompt_version이 v1인 `planned/annotate/*` 완료 기록은 끝나지 않은 것으로 보고 다시 만든다(옛 partial 행도 버림). 실패 기록은 run.sh 시작 때 초기화된다.

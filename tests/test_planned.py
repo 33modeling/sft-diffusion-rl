@@ -377,3 +377,43 @@ def test_status_shows_pd_stages(ctx):
     assert any(l.startswith(" PD ") for l in screen.splitlines()) and "screen counts disagree" not in screen and "does not add up" not in screen
     lines = screen.rstrip("\n").splitlines()
     assert lines[1] == "counts: one = one experiment run"
+
+
+# ---------------------------------------------------------------- pd-annotate-v2 (2026-12-19)
+V2_SOLUTION = ("We need $f(2)$ where $f(x) = x^2 + 1$. Substituting gives\n$$f(2) = 2^2 + 1 = 5.$$\n"
+               "Check: $4 + 1 = 5$ holds. The answer is $\\boxed{5}$.")
+
+
+def test_v2_units_rejoin_to_the_original_and_keep_math_whole():
+    from sdrl.planned import norm_space, split_units
+    units = split_units(V2_SOLUTION)
+    assert norm_space(" ".join(units)) == norm_space(V2_SOLUTION)
+    assert any(u.startswith("$$") and u.endswith("$$") for u in units)
+    assert all(u.count("$") % 2 == 0 for u in units)
+
+
+def test_v2_answer_is_rendered_from_the_original_text():
+    from sdrl.planned import render_annotation, split_units, validate
+    n = len(split_units(V2_SOLUTION))
+    answer = f"1-{n - 1}: evaluate polynomial\nSYNC\n{n}: final answer"
+    its, reason = validate(V2_SOLUTION, render_annotation(V2_SOLUTION, answer), lambda t: len(t.split()))
+    assert reason is None and its[-1][0]["topic"] == "final answer"
+
+
+def test_v2_rejects_gaps_and_keeps_topic_rule():
+    import pytest
+    from sdrl.planned import render_annotation, split_units, validate
+    n = len(split_units(V2_SOLUTION))
+    with pytest.raises(ValueError):
+        render_annotation(V2_SOLUTION, f"1: start\n3-{n}: rest")
+    its, reason = validate(V2_SOLUTION, render_annotation(V2_SOLUTION, f"1-{n}: evaluate the given polynomial"),
+                           lambda t: 5)
+    assert its is None and reason.startswith("topic with 4 words")
+
+
+def test_v2_prompt_numbers_every_sentence_and_v1_markup_passes_through():
+    from sdrl.planned import annotate_messages, render_annotation, split_units
+    text = annotate_messages("Find f(2).", V2_SOLUTION)[0]["content"]
+    assert f"[{len(split_units(V2_SOLUTION))}]" in text and "Copy the solution" not in text
+    markup = '<async topic="x y">a b c d e</async>'
+    assert render_annotation("a b c d e", markup) == markup

@@ -141,6 +141,13 @@ class Context:
         if key in cache:
             return True
         if (self.dir(t) / "COMPLETE.json").exists():
+            if t.get("kind") == "pd_annotate":       # annotations of an older prompt are made again (pd-annotate-v2)
+                from .planned import PROMPT_VERSION
+                try:
+                    if read_json(self.dir(t) / "COMPLETE.json").get("prompt_version") != PROMPT_VERSION:
+                        return False
+                except (OSError, ValueError):
+                    return False
             cache.add(key)
             return True
         return False
@@ -1824,12 +1831,13 @@ def make_annotator(ctx):
     factory = getattr(ctx, "annotator_factory", None)
     if factory is not None:
         return factory()
-    from .planned import annotate_messages
+    from .planned import annotate_messages, retry_messages
     A = planned_cfg(ctx.cfg)["annotate"]
     rt = judge_runtime(ctx)
 
-    def annotate(items, seeds):
-        prompts = [rt.chat_ids(annotate_messages(q, sol)) for q, sol in items]
+    def annotate(items, seeds, feedback=None):
+        prompts = [rt.chat_ids(annotate_messages(q, sol) if feedback is None or feedback[k] is None else
+                               retry_messages(q, sol, *feedback[k])) for k, (q, sol) in enumerate(items)]
         outs = rt.sample(prompts, seeds, max_new=int(A["max_new"]), temperature=float(A["temperature"]),
                          top_p=1.0, batch_seqs=int(A["batch"]))
         return [rt.tokenizer.decode(o["response_ids"], skip_special_tokens=True) if o["finished"] else None
@@ -1847,9 +1855,19 @@ def dream_tokenizer(ctx):
 
 def run_pd_annotate(ctx, t, out):
     """Annotate the references of one pool shard that are in the Dream generator's SFT data (gen-sft/diffusion)."""
-    from .planned import PROMPT_VERSION, validate
+    import inspect
+    from .planned import PROMPT_VERSION, render_annotation, validate
     from .util import read_jsonl
     p, cfg = t["params"], ctx.cfg
+
+    def check(solution, text):
+        if text is None:
+            return None, "unfinished (annotation longer than annotate.max_new)"
+        try:
+            markup = render_annotation(solution, text)
+        except ValueError as error:
+            return None, f"malformed: {error}"
+        return validate(solution, markup, count)
     fit = {r["pid"] for r in read_jsonl(ctx.runs / PAIR / f"gen-sft/diffusion/{p['task']}" / "sft-data.jsonl")}
     ids = [i for i in annotate_shards(ctx, p["task"])[p["shard"]] if i in fit]
     tok = dream_tokenizer(ctx)
@@ -1862,7 +1880,8 @@ def run_pd_annotate(ctx, t, out):
                 row = json.loads(line)
             except ValueError:
                 continue
-            done[row["pid"]] = row
+            if row.get("prompt_version") == PROMPT_VERSION:    # rows of an older prompt are made again
+                done[row["pid"]] = row
     annotate = None
     todo = [i for i in ids if i not in done]
     block = max(1, int(planned_cfg(cfg)["annotate"]["batch"]))
@@ -1872,12 +1891,25 @@ def run_pd_annotate(ctx, t, out):
         probs = [ctx.dataset.problem(i) for i in part]
         texts = annotate([(x["question"], x["solution"]) for x in probs],
                          [stable_seed("pd-annotate", i) for i in part])
+        checked = [check(x["solution"], text) for x, text in zip(probs, texts)]
+        retried = [False] * len(part)
+        bad = [k for k, (its, _) in enumerate(checked) if its is None]
+        if bad and len(inspect.signature(annotate).parameters) >= 3:    # one more try with the reason
+            feedback = [None] * len(part)
+            for k in bad:
+                feedback[k] = (texts[k], checked[k][1])
+            again = annotate([(probs[k]["question"], probs[k]["solution"]) for k in bad],
+                             [stable_seed("pd-annotate-retry", part[k]) for k in bad], [feedback[k] for k in bad])
+            for k, text in zip(bad, again):
+                its, reason = check(probs[k]["solution"], text)
+                retried[k] = True
+                if its is not None:
+                    checked[k], texts[k] = (its, reason), text
         rows = []
-        for i, x, text in zip(part, probs, texts):
-            iterations, reason = (None, "unfinished (annotation longer than annotate.max_new)") if text is None else \
-                validate(x["solution"], text, count)
+        for k, (i, text) in enumerate(zip(part, texts)):
+            iterations, reason = checked[k]
             rows.append({"pid": i, "ok": iterations is not None, "reason": reason, "raw": text,
-                         "iterations": iterations})
+                         "iterations": iterations, "retried": retried[k], "prompt_version": PROMPT_VERSION})
         ctx.check_lease()
         with open(partial, "a") as handle:
             for r in rows:
@@ -1893,7 +1925,8 @@ def run_pd_annotate(ctx, t, out):
             key = r["reason"].split(":")[0].split(" (")[0]
             reasons[key] = reasons.get(key, 0) + 1
     return {"task": p["task"], "shard": p["shard"], "problems": len(ids), "kept": sum(r["ok"] for r in rows),
-            "discarded": reasons, "prompt_version": PROMPT_VERSION, "annotator": cfg["judge"]["model"],
+            "discarded": reasons, "retried": sum(bool(r.get("retried")) for r in rows),
+            "prompt_version": PROMPT_VERSION, "annotator": cfg["judge"]["model"],
             "annotations_sha256": sha256_file(out / "annotations.jsonl")}
 
 
