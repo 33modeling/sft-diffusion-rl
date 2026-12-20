@@ -756,6 +756,17 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
         if stop_file and Path(stop_file).exists():
             log(f"stop file {stop_file} found; stopping")
             break
+        if leases is not None:
+            try:
+                dropped = leases.drop_older_failures()
+            except OSError:
+                dropped = 0
+            if dropped:
+                log(f"{dropped} STOPPED task(s) were stopped by older code; their failure records are cleared")
+            # a task whose failure record is gone or back at 0 (a node start, retry-failed) is no longer left to
+            # other workers: two workers that both failed it would wait for each other for as long as both live
+            for key in [k for k, x in failed_here.items() if leases.failure_count(x) == 0]:
+                del failed_here[key]
         tasks = build_queue(ctx)
         t = next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=avoid, elsewhere=failed_here,
                       others_gpus=leases.others() if leases is not None and failed_here else 0)
@@ -786,7 +797,7 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
             failed = [x["id"] for x in waiting if leases is not None and leases.failed(x)]
             log(f"queue idle: {len(waiting)} unfinished task(s)"
                 + (f"; {len(failed)} STOPPED after repeated failures ({len(blocked) - len(failed)} wait on them): "
-                   f"{', '.join(failed[:10])} — fix the cause and start bash scripts/run.sh again (it clears failure records)"
+                   f"{', '.join(failed[:10])} — fix the cause, push the fix and start bash scripts/run.sh again (a start gives STOPPED tasks a new try when the code is newer)"
                    if failed else ""))
             break
         began = time.monotonic()
@@ -816,7 +827,16 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
         except Exception as error:  # noqa: BLE001 - recorded, then the worker moves on
             if leases is None:
                 raise
-            count = leases.record_failure(t, error)
+            try:
+                count = leases.record_failure(t, error)
+            except OSError as write_error:   # quota, full or read-only volume: the worker must not die on it
+                log(f"FAIL  {t['id']}: {type(error).__name__}: {error} (failure record not written: {write_error}; "
+                    f"retrying in {poll:.0f} s)")
+                ctx._runtime.clear()
+                ctx._gc()
+                skip.add((t["pair"], t["id"]))
+                time.sleep(poll)
+                continue
             log(f"FAIL  {t['id']} ({count}/{leases.max_failures}): {type(error).__name__}: {error}")
             ctx._runtime.clear()
             ctx._gc()
@@ -862,6 +882,8 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus, max_
         skip.clear()
         hours = (time.monotonic() - began) / 3600
         log(f"done  {t['id']} in {hours:.3f}h")
+        if leases is not None:
+            leases.clear_done(t)
         logs = ctx.runs / "queue-logs"
         logs.mkdir(exist_ok=True)
         name = (leases.worker if leases is not None else "local").replace("/", "_").replace(":", "_")
@@ -1913,7 +1935,7 @@ def run_pd_annotate(ctx, t, out):
     partial = out / "partial.jsonl"
     done = {}
     if partial.exists():
-        for line in partial.read_text().splitlines():
+        for line in partial.read_text(errors="replace").splitlines():   # a kill can cut a multi-byte character
             try:
                 row = json.loads(line)
             except ValueError:

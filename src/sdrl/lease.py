@@ -219,7 +219,8 @@ class Leases:
         start deleted all failure records, and with nodes restarting all the time the same tasks failed again and
         again (about 5,700 worker starts, no finished task for six days). So a start no longer deletes everything.
         A STOPPED task (failed `max_failures` times) gets a fresh failure budget only when
-          - this checkout is newer than the code that recorded the failure (a fix may be in): record deleted, or
+          - this checkout is newer than the code that recorded the failure (a fix may be in): record deleted; a
+            record whose code differs and cannot be compared (shallow clone, no git) counts as older, or
           - the record has no code version (written before this rule): record deleted, once, or
           - it was reset fewer than `max_resets` times under the same code: count back to 0, history kept.
         Otherwise it stays STOPPED until a person runs `retry-failed`. Tasks that failed fewer than `max_failures`
@@ -234,7 +235,7 @@ class Leases:
             if int(rec.get("count", 0)) < self.max_failures:
                 continue
             code = rec.get("code")
-            if code is None or (current and code != current and self._is_ancestor(root, code)):
+            if self._older(root, code):
                 path.unlink(missing_ok=True)
                 out["new_code"] += 1
             elif int(rec.get("resets", 0)) < max_resets:
@@ -249,14 +250,55 @@ class Leases:
                 out["kept"] += 1
         return out
 
+    def _older(self, root, code):
+        """The failure record was written by code older than this checkout: no code version in it, or a different
+        version that is an ancestor of HEAD, or a different version that git cannot place (a shallow clone or no
+        git: 12-20, such a record stayed STOPPED across the update that fixed it). A record from code newer than
+        this checkout is not older."""
+        current = getattr(self, "code", None)
+        if code is None:
+            return True
+        if not current or code == current:
+            return False
+        cache = self.__dict__.setdefault("_older_cache", {})
+        if code not in cache:
+            cache[code] = self._is_ancestor(root, code) or not self._is_ancestor(root, current, of=code)
+        return cache[code]
+
+    def drop_older_failures(self, root=None):
+        """Delete the records of STOPPED tasks that older code wrote (the first rule of restart_failures). Workers
+        call it at every poll: a worker still running the code from before an update can stop a task again after
+        the updated nodes started (12-20: planned/gen-sft stopped again with the message of the old annotation
+        prompt), and no node start would follow to clear it."""
+        root = root or getattr(self, "repo", None)
+        if not getattr(self, "code", None):     # a worker that does not know its own code version clears nothing
+            return 0
+        removed = 0
+        for path in sorted(self.failures.glob("*.json")):
+            try:
+                rec = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if int(rec.get("count", 0)) >= self.max_failures and self._older(root, rec.get("code")):
+                path.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
+    def clear_done(self, t):
+        """A finished task keeps no failure count: a later redo of it starts with the full budget."""
+        try:
+            self.failure_path(t).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     @staticmethod
-    def _is_ancestor(root, code):
-        """True when commit `code` is an ancestor of this checkout's HEAD (this checkout is the newer code)."""
-        if not root or not code or " " in code:
+    def _is_ancestor(root, code, of="HEAD"):
+        """True when commit `code` is an ancestor of `of` (default: this checkout's HEAD, so this checkout is newer)."""
+        if not root or not code or " " in code or " " in of:
             return False
         try:
             return subprocess.run(["git", "-c", "safe.directory=*", "-C", str(root), "merge-base", "--is-ancestor",
-                                   code, "HEAD"], capture_output=True, timeout=10).returncode == 0
+                                   code, of], capture_output=True, timeout=10).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
 

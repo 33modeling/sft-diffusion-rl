@@ -134,6 +134,7 @@ def main(argv=None):
         return
     leases = Leases(ctx.runs, max_failures=args.max_failures)
     leases.code = code_version(Path(__file__).resolve().parents[2])
+    leases.repo = Path(__file__).resolve().parents[2]
     if args.action == "worker":
         import signal
 
