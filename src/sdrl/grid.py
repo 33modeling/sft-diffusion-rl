@@ -1864,22 +1864,48 @@ def dream_tokenizer(ctx):
                                          trust_remote_code=True)
 
 
+def check_annotation(solution, text, count):
+    """(iterations or None, reason or None, repairs) of one annotator answer: planned.tidy_render, then validate."""
+    from .planned import tidy_render, validate
+    if text is None:
+        return None, "unfinished (annotation longer than annotate.max_new)", []
+    try:
+        markup, repairs = tidy_render(solution, text)
+    except ValueError as error:
+        return None, f"malformed: {error}", []
+    its, reason = validate(solution, markup, count)
+    return its, reason, repairs
+
+
+def recheck_annotations(ctx, ann):
+    """Rows rendered before RENDER_VERSION are read again from their stored answer ("raw") with check_annotation;
+    returns how many rows were read again and how many of them became kept. Rows kept before stay as they are."""
+    from .planned import RENDER_VERSION
+    old = [a for a in ann if a.get("render_version") != RENDER_VERSION and not a["ok"] and "raw" in a]
+    if not old:
+        return 0, 0
+    tok = dream_tokenizer(ctx)
+    count = lambda text: len(tok.encode(text, add_special_tokens=False))   # noqa: E731
+    gained = 0
+    for a in old:
+        its, reason, repairs = check_annotation(ctx.dataset.problem(a["pid"])["solution"], a["raw"], count)
+        if its is not None:
+            gained += 1
+            a.update(ok=True, iterations=its, reason=None, rejected_before=a["reason"])
+        else:
+            a["reason"] = reason
+        a.update(repairs=repairs, render_version=RENDER_VERSION)
+    return len(old), gained
+
+
 def run_pd_annotate(ctx, t, out):
     """Annotate the references of one pool shard that are in the Dream generator's SFT data (gen-sft/diffusion)."""
     import inspect
     from . import resume
-    from .planned import PROMPT_VERSION, render_annotation, validate
+    from .planned import PROMPT_VERSION, RENDER_VERSION
     from .util import read_jsonl
     p, cfg = t["params"], ctx.cfg
-
-    def check(solution, text):
-        if text is None:
-            return None, "unfinished (annotation longer than annotate.max_new)"
-        try:
-            markup = render_annotation(solution, text)
-        except ValueError as error:
-            return None, f"malformed: {error}"
-        return validate(solution, markup, count)
+    check = lambda solution, text: check_annotation(solution, text, count)[:2]   # noqa: E731
     fit = {r["pid"] for r in read_jsonl(ctx.runs / PAIR / f"gen-sft/diffusion/{p['task']}" / "sft-data.jsonl")}
     ids = [i for i in annotate_shards(ctx, p["task"])[p["shard"]] if i in fit]
     tok = dream_tokenizer(ctx)
@@ -1921,7 +1947,9 @@ def run_pd_annotate(ctx, t, out):
         for k, (i, text) in enumerate(zip(part, texts)):
             iterations, reason = checked[k]
             rows.append({"pid": i, "ok": iterations is not None, "reason": reason, "raw": text,
-                         "iterations": iterations, "retried": retried[k], "prompt_version": PROMPT_VERSION})
+                         "iterations": iterations, "retried": retried[k], "prompt_version": PROMPT_VERSION,
+                         "render_version": RENDER_VERSION,
+                         "repairs": check_annotation(probs[k]["solution"], text, count)[2]})
         ctx.check_lease()
         resume.append(partial, rows)      # mends a line torn by a kill before appending
         for r in rows:
@@ -1958,12 +1986,18 @@ def run_pd_gen_sft(ctx, t, out):
     old = [a["pid"] for a in ann if a.get("prompt_version") != PROMPT_VERSION]
     if old:
         raise NotReady(f"{len(old)} annotations of {tn} are not of annotation prompt {PROMPT_VERSION} (first {old[0]})")
+    kept_before = sum(a["ok"] for a in ann)
+    reread, gained = recheck_annotations(ctx, ann)
+    if reread:
+        write_jsonl(out / "annotations-reread.jsonl", ann)
     kept = [a for a in ann if a["ok"]]
     share = len(kept) / len(ann) if ann else 0.
     if share < float(P["min_kept"]):
         raise PlannedStop(f"Planned Diffusion stopped: only {len(kept)} of {len(ann)} annotations ({100 * share:.1f}%) "
                           f"passed validation (registered minimum {100 * float(P['min_kept']):.0f}%); see the "
-                          f"'discarded' counts in runs/sdrl/planned/annotate/{tn}/shard*/COMPLETE.json")
+                          f"'discarded' counts in runs/sdrl/planned/annotate/{tn}/shard*/COMPLETE.json"
+                          + (f" ({reread} stored answers read again with the repairs, {gained} more kept; "
+                             f"{kept_before} kept before)" if reread else ""))
     rt = generator_runtime(ctx, "diffusion", tn)
     codec = Codec(rt.encode, rt.fill_id, rt.mask_id)
     length = planned_length(cfg, tn)
@@ -1994,7 +2028,11 @@ def run_pd_gen_sft(ctx, t, out):
             "data": {"file": str(out / "sft-data.jsonl"), "sha256": sha256_file(out / "sft-data.jsonl")},
             "steps": [stream[k * per:(k + 1) * per] for k in range(updates)]}
     result = SFTRun(rt, plan, out / "run", report=ctx.report, guard=ctx.check_lease).run()
+    repaired = [a for a in kept if a.get("repairs")]
     return {**result, "examples": len(rows), "annotated": len(ann), "kept": len(kept), "kept_share": share,
+            "kept_before_reread": kept_before, "reread": reread, "kept_by_reread": gained,
+            "kept_with_repairs": len(repaired),
+            "repairs": {r: sum(r in a["repairs"] for a in repaired) for r in sorted({r for a in repaired for r in a["repairs"]})},
             "dropped_longer_than_generation_length": long, "updates_matched_to": f"gen-sft/diffusion/{tn}",
             "attention": P.get("attention", "dense"), "model": plan["model"], "lr": S["lr"]}
 

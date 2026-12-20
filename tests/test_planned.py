@@ -420,3 +420,84 @@ def test_v2_prompt_numbers_every_sentence_and_v1_markup_passes_through():
     assert f"[{len(split_units(V2_SOLUTION))}]" in text and "Copy the solution" not in text
     markup = '<async topic="x y">a b c d e</async>'
     assert render_annotation("a b c d e", markup) == markup
+
+
+# ---------------------------------------------------------------- pd-render-v2 (2026-12-20): repairs in code
+R_SOLUTION = ("First we write the equation as $x^2 - 5x + 6 = 0$. It factors as $(x-2)(x-3) = 0$. "
+              "Ok. So the two roots are $2$ and $3$ here. Their product is $6$ in the end. The answer is $\\boxed{6}$.")
+
+
+def _words(text):
+    return len(text.split())
+
+
+def test_tidy_render_repairs_format_labels_and_short_pieces_but_never_the_text():
+    from sdrl.planned import norm_space, split_units, tidy_render, validate
+    n = len(split_units(R_SOLUTION))
+    assert n == 6
+    answer = ("Answer:\n- **1-2**: Rewrite the quadratic equation in factored form\nSYNC.\n"
+              "3: note\n4-5: multiply the two roots together\n6: final answer")
+    markup, repairs = tidy_render(R_SOLUTION, answer)
+    its, reason = validate(R_SOLUTION, markup, _words)
+    assert reason is None, reason
+    pieces = [c for it in its for c in it]
+    assert norm_space(" ".join(c["text"] for c in pieces)) == norm_space(R_SOLUTION)
+    assert [c["topic"] for c in pieces] == ["Rewrite quadratic equation", "multiply two roots", "final answer"]
+    assert pieces[1]["text"].startswith("Ok.")          # the one-word sentence joined the next piece
+    assert {"skipped line", "label", "short piece"} <= set(repairs)
+
+
+def test_tidy_render_fills_small_gaps_and_overlaps_and_rejects_large_ones():
+    import pytest
+    from sdrl.planned import tidy_render, validate
+    markup, repairs = tidy_render(R_SOLUTION, "1-2: factor quadratic\n4-5: multiply roots")    # 3 skipped, 6 left
+    its, reason = validate(R_SOLUTION, markup, _words)
+    assert reason is None and {"gap", "tail"} <= set(repairs)
+    markup, repairs = tidy_render(R_SOLUTION, "1-3: factor quadratic\n2-6: multiply roots")
+    assert "overlap" in repairs and validate(R_SOLUTION, markup, _words)[1] is None
+    with pytest.raises(ValueError):
+        tidy_render(R_SOLUTION, "1: factor quadratic")                    # 5 sentences uncovered
+    with pytest.raises(ValueError):
+        tidy_render(R_SOLUTION, "1: factor quadratic\n6: final answer")   # gap of 4
+    with pytest.raises(ValueError):
+        tidy_render(R_SOLUTION, "1-2 factor quadratic")                   # no separator
+
+
+def test_tidy_render_generic_label_still_rejected():
+    from sdrl.planned import tidy_render, validate
+    markup, _ = tidy_render(R_SOLUTION, "1-6: step 1")
+    assert validate(R_SOLUTION, markup, _words)[1].startswith("generic")
+
+
+def test_short_piece_alone_between_syncs_joins_the_next_and_drops_the_sync():
+    from sdrl.planned import parse_annotation, tidy_render
+    markup, repairs = tidy_render(R_SOLUTION, "1-2: factor quadratic\nSYNC\n3: note\nSYNC\n4-6: multiply roots")
+    its = parse_annotation(markup)
+    assert len(its) == 2 and its[1][0]["text"].startswith("Ok.") and repairs == ["short piece"]
+
+
+def test_stored_answers_are_read_again(ctx, monkeypatch):
+    import sdrl.grid as grid
+    from sdrl.planned import RENDER_VERSION
+
+    class Tok:
+        def encode(self, text, add_special_tokens=False):
+            return text.split()
+    monkeypatch.setattr(grid, "dream_tokenizer", lambda c: Tok())
+    pids = [ctx.dataset.pids("math", "train")[k] for k in range(3)] if hasattr(ctx.dataset, "pids") else None
+    if pids is None:
+        problems = {f"q{k}": {"question": "Find it.", "solution": R_SOLUTION} for k in range(3)}
+        monkeypatch.setattr(ctx.dataset, "problem", lambda pid: problems[pid])
+        pids = list(problems)
+    else:
+        monkeypatch.setattr(ctx.dataset, "problem", lambda pid: {"question": "Find it.", "solution": R_SOLUTION})
+    ann = [{"pid": pids[0], "ok": True, "iterations": [[{"topic": "x y", "text": "a"}]], "raw": "kept"},
+           {"pid": pids[1], "ok": False, "reason": "topic with 6 words",
+            "raw": "1-2: Rewrite the quadratic equation in factored form\n3-6: multiply roots"},
+           {"pid": pids[2], "ok": False, "reason": "malformed: x", "raw": "1: only the first"}]
+    reread, gained = grid.recheck_annotations(ctx, ann)
+    assert (reread, gained) == (2, 1)
+    assert ann[0]["iterations"] == [[{"topic": "x y", "text": "a"}]] and "render_version" not in ann[0]
+    assert ann[1]["ok"] and ann[1]["rejected_before"] == "topic with 6 words" and ann[1]["render_version"] == RENDER_VERSION
+    assert not ann[2]["ok"] and ann[2]["reason"].startswith("malformed")
+    assert grid.recheck_annotations(ctx, ann) == (0, 0)

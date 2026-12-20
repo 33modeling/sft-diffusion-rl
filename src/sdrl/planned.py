@@ -58,6 +58,10 @@ text (25.5% kept, below the 50% stop). v2 never asks for a copy: the solution is
 numbers with a label ("1-3: factor quadratic", "SYNC"), and render_annotation() builds the v1 markup from the original
 sentences. Rejected annotations get one more try with the reason (retry_messages). validate() and its rules are
 unchanged.
+pd-render-v2 (2026-12-20): v2 kept 28.3% of 6,828 (malformed 35.6%, topic of 4-9 words 31.3%, short pieces ~4.8%).
+The stored answers are re-read with tidy_render(): the annotator's answer is repaired in code (line format, numbers,
+labels, short pieces; listed per row), the text is still the original sentences, validate() and the 50% stop are
+unchanged; no new annotation is needed.
 """
 from __future__ import annotations
 
@@ -180,6 +184,108 @@ def render_annotation(solution, answer):
     if nxt != len(units) + 1:
         raise ValueError(f"sentences {nxt}-{len(units)} not covered")
     return "\n".join(out)
+
+
+RENDER_VERSION = "pd-render-v2"      # tidy_render(): annotator answers repaired in code, text never changed
+
+_LEAD = re.compile(r"^(?:[-*•>#]+\s*)+")
+_FUNCTION_WORDS = {"a", "an", "the", "of", "to", "for", "and", "in", "on", "with", "by", "from", "into", "using",
+                   "its", "their", "this", "that", "these", "those", "at", "as", "via", "then"}
+MAX_GAP = 2            # sentences a repair may add to a neighbouring piece (a skipped number, an uncovered tail)
+
+
+def tidy_label(label):
+    """Label -> label of at most MAX_TOPIC_WORDS words: markdown and quotes removed, function words dropped, then the
+    first MAX_TOPIC_WORDS words kept. Returns (label, changed)."""
+    raw = label
+    label = re.sub(r"[*_`\"]", "", label).strip().strip("'").rstrip(".;,").strip()
+    words = label.split()
+    if len(words) > MAX_TOPIC_WORDS:
+        content = [w for w in words if w.lower() not in _FUNCTION_WORDS] or words
+        words = content[:MAX_TOPIC_WORDS]
+    label = " ".join(words)
+    return label, label != raw.strip()
+
+
+def tidy_render(solution, answer):
+    """Like render_annotation, with deterministic repairs of the annotator's answer; the solution text is always the
+    original sentences, so only the grouping and the labels can differ from what the annotator wrote.
+    Returns (markup, repairs) or raises ValueError. Repairs (each listed in `repairs`):
+      lines: bullets, markdown and quotes around a line are removed; a line that does not start with a number and is
+             not SYNC (a header such as "Answer:") is skipped; a SYNC line may carry a period or tags;
+      numbers: a piece that overlaps the previous one starts after it (a repeated piece is dropped); a gap or an
+             uncovered tail of at most MAX_GAP sentences joins the previous piece; a last number beyond the solution is
+             cut to its last sentence;
+      labels: tidy_label (at most 3 words);
+      short pieces: a piece of fewer than MIN_WORDS words (not the last piece) joins the next piece of its iteration,
+             else the previous one, else the next piece after the <sync/> (that <sync/> is dropped)."""
+    answer = re.sub(r"<think>.*?</think>", "", str(answer), flags=re.S).strip().strip("`").strip()
+    if "<async" in answer:
+        return answer, []
+    units = split_units(solution)
+    items, nxt, repairs = [], 1, []
+    for line in answer.splitlines():
+        line = _LEAD.sub("", line.strip()).replace("**", "").replace("__", "").strip()
+        if not line:
+            continue
+        if _SYNC_LINE.match(line.rstrip(".").strip("`")):
+            items.append(None)
+            continue
+        m = _GROUP.match(line)
+        if not m:
+            if not re.match(r"^\[?\s*\d", line):
+                repairs.append("skipped line")
+                continue
+            raise ValueError(f"line not of the form FIRST-LAST: LABEL ({line[:40]!r})")
+        a, b, label = (int(m.group(1)), int(m.group(2)), m.group(3)) if m.group(1) else \
+            (int(m.group(4)), int(m.group(4)), m.group(5))
+        if b < a:
+            raise ValueError(f"sentences {a}-{b} run backwards")
+        if a > len(units):
+            raise ValueError(f"sentence {a} beyond the last ({len(units)})")
+        if b > len(units):
+            b = len(units); repairs.append("cut beyond last")
+        if b < nxt:
+            repairs.append("dropped repeated piece"); continue
+        if a < nxt:
+            a = nxt; repairs.append("overlap")
+        if a > nxt:
+            prev = next((x for x in reversed(items) if x is not None), None)
+            if a - nxt > MAX_GAP or prev is None:
+                raise ValueError(f"sentences {a}-{b} do not continue from {nxt} (of {len(units)})")
+            prev["b"] = a - 1; repairs.append("gap")
+        label, changed = tidy_label(label)
+        if changed:
+            repairs.append("label")
+        items.append({"a": a, "b": b, "label": label})
+        nxt = b + 1
+    if nxt != len(units) + 1:
+        prev = next((x for x in reversed(items) if x is not None), None)
+        if prev is None or len(units) + 1 - nxt > MAX_GAP:
+            raise ValueError(f"sentences {nxt}-{len(units)} not covered")
+        prev["b"] = len(units); repairs.append("tail")
+    words = lambda x: sum(len(u.split()) for u in units[x["a"] - 1:x["b"]])   # noqa: E731
+    while True:
+        pieces = [k for k, x in enumerate(items) if x is not None]
+        short = next((k for k in pieces[:-1] if words(items[k]) < MIN_WORDS), None)
+        if short is None:
+            break
+        after = items[short + 1] if short + 1 < len(items) else None
+        before = items[short - 1] if short > 0 else None
+        x = items[short]
+        if after is not None:
+            after["a"] = x["a"]
+        elif before is not None:
+            before["b"] = x["b"]
+        else:                                   # alone between <sync/>s: join the next piece, drop the <sync/>
+            k = next(k for k in pieces if k > short)
+            items[k]["a"] = x["a"]
+            del items[short + 1:k]
+        del items[short]
+        repairs.append("short piece")
+    out = [SYNC if x is None else f'<async topic="{x["label"]}">' + " ".join(units[x["a"] - 1:x["b"]]) + "</async>"
+           for x in items]
+    return "\n".join(out), repairs
 
 
 def numbered(solution):
