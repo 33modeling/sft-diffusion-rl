@@ -501,3 +501,76 @@ def test_stored_answers_are_read_again(ctx, monkeypatch):
     assert ann[1]["ok"] and ann[1]["rejected_before"] == "topic with 6 words" and ann[1]["render_version"] == RENDER_VERSION
     assert not ann[2]["ok"] and ann[2]["reason"].startswith("malformed")
     assert grid.recheck_annotations(ctx, ann) == (0, 0)
+
+
+# ---------------------------------------------------------------- early stop of annotation (2026-12-20)
+def test_wilson_upper_bound():
+    from sdrl.grid import wilson_upper
+    assert wilson_upper(0, 0) == 1.0
+    assert 0.36 < wilson_upper(28, 100) < 0.39          # 28.3% after 100 rows cannot reach 50%
+    assert wilson_upper(45, 100) > 0.5                  # 45% might still reach 50%: no stop
+
+
+def test_early_stop_needs_enough_rows_and_a_clear_shortfall():
+    from sdrl.grid import EARLY_MIN_ROWS, early_annotation_stop
+    bad = [{"ok": i % 10 < 3, "reason": None if i % 10 < 3 else "topic with 6 words"} for i in range(EARLY_MIN_ROWS)]
+    assert early_annotation_stop(bad[:EARLY_MIN_ROWS - 1], 0.5) is None
+    message = early_annotation_stop(bad, 0.5)
+    assert message and "30 of the first 100" in message and "topic with 6 words 70" in message
+    near = [{"ok": i % 100 < 45, "reason": None if i % 100 < 45 else "x"} for i in range(EARLY_MIN_ROWS)]
+    assert early_annotation_stop(near, 0.5) is None
+
+
+def test_annotate_shard_stops_after_the_first_blocks(ctx, monkeypatch):
+    import pytest
+    import sdrl.grid as grid
+    from sdrl.util import write_jsonl
+
+    class Tok:
+        def encode(self, text, add_special_tokens=False):
+            return text.split()
+    monkeypatch.setattr(grid, "dream_tokenizer", lambda c: Tok())
+    pids = [f"q{k}" for k in range(300)]
+    monkeypatch.setattr(grid, "annotate_shards", lambda c, task: [pids])
+    monkeypatch.setattr(ctx.dataset, "problem", lambda pid: {"question": "Find it.", "solution": R_SOLUTION})
+    gen = ctx.runs / "sdrl" / "gen-sft/diffusion/math"
+    gen.mkdir(parents=True, exist_ok=True)
+    write_jsonl(gen / "sft-data.jsonl", [{"pid": p} for p in pids])
+    calls = []
+
+    def annotate(items, seeds, feedback=None):
+        calls.append(len(items))
+        return ["1-6: step 1"] * len(items)               # generic label: always rejected
+    ctx.annotator_factory = lambda: annotate
+    out = ctx.runs / "sdrl" / "planned/annotate/math/shard00"
+    out.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(grid.PlannedStop, match="stopped early"):
+        grid.run_pd_annotate(ctx, {"params": {"task": "math", "shard": 0}}, out)
+    assert sum(calls) < 300 * 2
+
+
+# Answers in the shapes Qwen3-14B was seen to break the v2 format (12-20 counts: malformed 35.6%, topic 4-9 words
+# 31.3%, short pieces ~4.8%). Every one must be kept after tidy_render, with the original text.
+MESSY_ANSWERS = [
+    "1-2: Rewrite the quadratic equation in factored form\n3-6: Multiply the two roots to get the product",
+    "Answer:\n1-2: factor quadratic\nSYNC\n3-6: multiply roots",
+    "- 1-2: factor quadratic\n- SYNC\n- 3-6: multiply roots",
+    "**1-2**: factor quadratic\n**SYNC**\n**3-6**: multiply roots",
+    "[1]-[2]: factor quadratic\n<sync/>\n[3]-[6]: multiply roots",
+    "1–2: \"factor quadratic\"\nSYNC.\n3–6: 'multiply roots'.",
+    "1-2: factor quadratic\n2-6: multiply roots",
+    "1-2: factor quadratic\n4-6: multiply roots",
+    "1-2: factor quadratic\n3: note\n4-6: multiply roots",
+    "1-2: factor quadratic\n3-4: multiply roots",
+    "1-2 | factor quadratic\n3-6 | multiply roots",
+    "1 to 2: factor quadratic\n3 to 6: multiply roots",
+]
+
+
+def test_messy_answers_are_all_kept_with_the_original_text():
+    from sdrl.planned import norm_space, tidy_render, validate
+    for answer in MESSY_ANSWERS:
+        markup, _ = tidy_render(R_SOLUTION, answer)
+        its, reason = validate(R_SOLUTION, markup, _words)
+        assert reason is None, (answer, reason)
+        assert norm_space(" ".join(c["text"] for it in its for c in it)) == norm_space(R_SOLUTION)

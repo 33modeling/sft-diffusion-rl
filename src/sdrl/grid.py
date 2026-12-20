@@ -1886,6 +1886,40 @@ def dream_tokenizer(ctx):
                                          trust_remote_code=True)
 
 
+EARLY_MIN_ROWS = 100     # annotate: rows before the early stop may judge the kept share
+
+
+def wilson_upper(kept, n, z=1.96):
+    """Upper end of the 95% Wilson interval of a share kept/n."""
+    if n == 0:
+        return 1.0
+    p = kept / n
+    centre = p + z * z / (2 * n)
+    spread = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return min(1.0, (centre + spread) / (1 + z * z / n))
+
+
+def early_annotation_stop(rows, min_kept):
+    """Message for PlannedStop when the annotated rows so far already show that the kept share is below the registered
+    minimum (upper 95% Wilson bound < min_kept, at least EARLY_MIN_ROWS rows), else None. A shard stops after its first
+    few blocks instead of after hours of annotation that the gen-sft gate would throw away (12-19 and 12-20: 25.5% and
+    28.3% were found only after all 6,828 rows)."""
+    n = len(rows)
+    kept = sum(bool(r["ok"]) for r in rows)
+    if n < EARLY_MIN_ROWS or wilson_upper(kept, n) >= min_kept:
+        return None
+    reasons = {}
+    for r in rows:
+        if not r["ok"]:
+            key = str(r["reason"]).split(":")[0].split(" (")[0]
+            reasons[key] = reasons.get(key, 0) + 1
+    top = ", ".join(f"{k} {v}" for k, v in sorted(reasons.items(), key=lambda kv: -kv[1])[:4])
+    return (f"Planned Diffusion stopped early: {kept} of the first {n} annotations kept ({100 * kept / n:.1f}%, upper 95% "
+            f"bound {100 * wilson_upper(kept, n):.1f}%) cannot reach the registered minimum {100 * min_kept:.0f}%; "
+            f"rejected: {top}. Look at the 'raw' answers in partial.jsonl, fix planned.tidy_render or the prompt, then "
+            f"start run.sh again")
+
+
 def check_annotation(solution, text, count):
     """(iterations or None, reason or None, repairs) of one annotator answer: planned.tidy_render, then validate."""
     from .planned import tidy_render, validate
@@ -1977,6 +2011,9 @@ def run_pd_annotate(ctx, t, out):
         for r in rows:
             done[r["pid"]] = r
         ctx.report(stage="annotating", done=len(done), total=len(ids))
+        stop = early_annotation_stop(list(done.values()), float(planned_cfg(cfg)["min_kept"]))
+        if stop:
+            raise PlannedStop(stop)
     rows = [done[i] for i in ids]
     write_jsonl(out / "annotations.jsonl", rows)
     reasons = {}

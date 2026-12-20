@@ -379,3 +379,11 @@ H1 ...:   <line as printed, with its verdict>
 follow-ups: <part name: its hypothesis lines, or "not finished yet">
 errors:   <analysis error lines, or "none">
 ```
+
+## Model-output parsing (2026-12-20, after two PlannedStops)
+
+Any step that parses text written by a model (annotation, judge, plan) must: (1) repair harmless format slips in code
+and record the repairs per row, never change the source text; (2) stop early with the reasons once the running pass
+rate clearly cannot meet its gate (see `grid.early_annotation_stop`); (3) keep real failure shapes seen on the cluster
+as test fixtures (`tests/test_planned.py::MESSY_ANSWERS`). Tests with hand-written well-formed answers alone are not
+enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only after the full run.
