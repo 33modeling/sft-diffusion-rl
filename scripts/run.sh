@@ -32,7 +32,15 @@ if [ -z "${SDRL_USER:-}" ]; then   # this user's folder on the group volume: log
     if [ -n "$own" ]; then SDRL_USER=$(basename "$own"); fi
   fi
 fi
-WORK=${SDRL_WORK:-$GV/$SDRL_USER/sft-diffusion-rl}
+# WORK is decided here only. SDRL_WORK is an explicit override: it must name an existing folder (a value left in the
+# shell from an older session cannot silently create a new tree), and the line below always says where WORK came from.
+if [ -n "${SDRL_WORK:-}" ]; then
+  [ -d "$SDRL_WORK" ] || { echo "refusing SDRL_WORK=$SDRL_WORK: no such folder (unset SDRL_WORK to use $GV/$SDRL_USER/sft-diffusion-rl)" >&2; exit 2; }
+  WORK=$SDRL_WORK; WORK_FROM=SDRL_WORK
+else
+  WORK=$GV/$SDRL_USER/sft-diffusion-rl; WORK_FROM=default
+fi
+echo "WORK=$WORK (from $WORK_FROM)" >&2
 case "$WORK" in
   "$GV"/*) ;;
   *) [ "${SDRL_ALLOW_ANY_WORK:-0}" = 1 ] || { echo "refusing SDRL_WORK=$WORK: outputs must live under $GV (SDRL_ALLOW_ANY_WORK=1 overrides)" >&2; exit 2; } ;;
