@@ -127,8 +127,10 @@ def run_dream(mod, *, early, steps=8, seed=0):
                               mask_token_id=mask, steps=steps, eps=1e-3, alg="entropy", alg_temp=0.0,
                               temperature=1.0, top_p=None, top_k=None)
         torch.manual_seed(seed)
-        return mod.DreamGenerationMixin._sample(_Bound(toy), ids, None, cfg,
-                                                lambda s, x, l: x, spy)
+        result = mod.DreamGenerationMixin._sample(_Bound(toy), ids, None, cfg,
+                                                  lambda s, x, l: x, spy)
+        rt.sequences = result.sequences.clone()        # the whole decoded row, before the cut at the end token
+        return result
     rt = DreamRuntime.__new__(DreamRuntime)
     rt.pad_id, rt.mask_id, rt.device = 0, mask, torch.device("cpu")
     rt.model = SimpleNamespace(diffusion_generate=generate, generation_config=SimpleNamespace())
@@ -164,6 +166,29 @@ def test_dream_early_phase_inside_dreams_own_loop():
     assert STEP["random_order"] is False
     none, _ = run_dream(mod, early=None)
     assert all(round(r, 6) == 1.0 for _, r, _ in none)
+
+
+def test_order_temperature_zero_commits_by_confidence_and_leaves_no_mask():
+    """alg_temp 0 (the settings dream-<alg>-at0-*, 0% accuracy in the pilot of 2026-12-20) takes Dream's top-k branch:
+    no division by the order temperature, one position per step when steps = length (none in the first step, the
+    rest in the last), and no [MASK] left in the row."""
+    mod = dream_module()
+    plain = Toy.forward
+
+    def no_mask_token(self, x, attention_mask=None, tok_idx=None):    # the toy's vocabulary holds the mask id: a real
+        out = plain(self, x, attention_mask, tok_idx)                 # draw of it would look like a position left over
+        out.logits[..., 5] = -1e9
+        return out
+    Toy.forward = no_mask_token
+    try:
+        for seed in range(3):
+            seen, rt = run_dream(mod, early=None, seed=seed)          # alg entropy, alg_temp 0.0, 8 steps, length 8
+            assert [masks for *_, masks in seen] == [8, 8, 7, 6, 5, 4, 3, 2]
+            row = rt.sequences[0, 3:]
+            assert (row != 5).all() and row.shape[0] == 8
+            assert int(row[3]) == 2                                    # the confident position holds its token
+    finally:
+        Toy.forward = plain
 
 
 def committed_first(mod, early, seed):

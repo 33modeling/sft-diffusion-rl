@@ -265,6 +265,11 @@ def analyze(ctx):
             out["v05"]["power"] = v05.power_table(out, cfg)
     except Exception as e:
         out["v05"] = {"error": f"{type(e).__name__}: {e}"[:300]}
+    try:   # values the manuscript reads (added 2026-12-21, stored outputs only); an error never breaks the report
+        from . import paperdata
+        out["paper"] = paperdata.analysis(ctx, values, out)
+    except Exception as e:
+        out["paper"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     return out
 
 
@@ -762,6 +767,12 @@ def report_text(result):
         lines += ["\n== sft-diffusion-v0.8", f"  analysis error: {r8['error']}"]
     elif "v08" in result:
         lines += v08.text(r8)
+    if "paper" in result:
+        from . import paperdata
+        try:
+            lines += paperdata.text(result["paper"])
+        except Exception as e:   # the rest of the report is still written
+            lines += [paperdata.TITLE, f"  text error: {type(e).__name__}: {e}"[:300]]
     lines.append("\n== generators")
     for k, v in result["generators"].items():
         lines.append(f"  {k}: {json.dumps(v, default=str)[:1500]}")

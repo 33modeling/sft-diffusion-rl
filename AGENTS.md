@@ -353,6 +353,9 @@ How (CPU only, starts nothing on GPUs, safe to repeat; never two at the same tim
    `== sft-diffusion-v0.8`). Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
    From `== sft-diffusion-v0.8` send H20 and H21, then the `coverage at N` rows as printed, under the word
    `recorded` (or its `not available: ...` line).
+   `== manuscript values` (tagged lines `AUC`, `INTER`, `TRACK`, `GEN`, `EX`, `RLGAIN`, `LONGRL`, `FIT`, `COMPUTE`,
+   `ZERO`) holds recorded values for the paper's figures and tables: send the whole file when the human asks for
+   them; do not copy these lines into a results report.
 
 Rules for the results you send:
 - Copy numbers, test lines and verdict words exactly as the file prints them, with the file path next to them. Never

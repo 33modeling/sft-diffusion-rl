@@ -61,6 +61,13 @@ failure records; with nodes restarting all the time, two code bugs then reran fo
   `runs/analysis/analysis.json` holds the same numbers; `runs/analysis/intermediate.jsonl` holds the intermediate
   records, one line per run, series (`training_batch_reward` | `heldout_eval`) and update, unmeasured points marked
   `"status": "not measured"`; the report's "intermediate records" section shows the check (`check: ok`).
+- The report section `== manuscript values` (`src/sdrl/paperdata.py`, added 2026-12-21; stored outputs only, no
+  task, no test) prints what the manuscript's figures and tables read, one tagged line per value: `AUC` pass@k curves,
+  `INTER` pass@1 per MATH level, `TRACK` held-out values with the seed range, the training-batch values of every
+  update and the share of different pairs during RL, `GEN` SFT examples and target tokens by source, `EX` candidate
+  worked examples with the judge's groups, `RLGAIN` held-out curves of the contrast conditions, `LONGRL` the full
+  evaluation after 600 updates, `FIT` per-problem NLL differences, `COMPUTE` GPU hours per condition, and `ZERO`
+  length and answer statistics with raw generations for pilot-type settings below 1% accuracy.
 - Checkpoints: GRPO snapshot adapters every 25 updates (`runs/sdrl/grpo/.../run/snapshots/u25.pt ... u175.pt`) and the
   final adapter (`adapter.pt`) are kept for every run (about 260 GB in all, LoRA r64 in float32).
 
