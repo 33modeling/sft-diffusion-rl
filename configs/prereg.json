@@ -670,7 +670,7 @@
    "configs/v10.json": "1317a6d6606131933a594b997a25e1fc1ade984f1d9067f7790a59f6233ff964",
    "src/sdrl/v10.py": "a0e208fa867d6240cea0e35c20a085d26614923adfac6c737ab26bdcde438311",
    "src/sdrl/nemotron.py": "0ba2723208ac92e60883e432d8900b93eb36e17b79d5981e5c27fbaa8533f3c6",
-   "docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md": "f2c8f0962f7b1fe37bd05a10c11eb2a6ade16a2ce052b9985d50b5c1fbb85661"
+   "docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md": "33d615870d086afa61f19ed1b81be9ba1e525a991db0348b40c81f37c75e82f1"
   }
  }
 }
