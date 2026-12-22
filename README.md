@@ -2,7 +2,7 @@
 
 > **Coding agents** · Read [AGENTS.md](./AGENTS.md) before making changes. Check for more specific guidance in the directories you will edit. If your tool skips project instructions, start with `Read AGENTS.md at the repository root and any applicable subdirectory guides before editing.`
 
-> **Status: on hold (2026-12-21).** The registered hypothesis was not supported (report of code ef139b8); all 4,803 tasks are done and nothing is queued. No new experiments are planned in this repository; the manuscript repository (sft-diffusion-rl-paper) carries the same note.
+> **Status (2026-12-22): new design registered, no v1.0 code yet.** The hypothesis registered for v0.x was not supported (report of code ef139b8; all 4,803 tasks done, nothing queued). The experiments are redesigned as sft-diffusion-v1.0 in `docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md`: one set of weights decoded in AR mode and in diffusion mode, mixed-source SFT before 600 GRPO updates.
 
 Experiment code for "diffusion-widened SFT data before RL" (design v0.2.0, `docs/DESIGN.md`; registered hypotheses
 in `configs/prereg.json`).
