@@ -1,0 +1,57 @@
+{
+ "v10": {
+  "note": "sft-diffusion-v1.0 (registered 2026-12-22 before any v1.0 run; docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md, configs/prereg.json v10, src/sdrl/v10.py, src/sdrl/nemotron.py). Read by grid.load_config after configs/main.json and configs/v05.json to v08.json, which are unchanged. One set of weights (nvidia/Nemotron-Labs-Diffusion-8B) sampled in AR mode (A) and in diffusion mode (D), Qwen/Qwen3-8B as the other AR family (X); a pilot gate (H1, H2), pool generation in shards, mixed-source SFT conditions and 600 GRPO updates (H3, H4). Every task of the main study and of v0.3 to v0.8 is unchanged; the v1.0 tasks are listed last under v10/.",
+  "enabled": true,
+  "task": "math",
+  "alpha": 0.05,
+  "check_version": 1,
+  "check_tries": 2,
+  "check_problems": 2,
+  "generator": {
+   "model": "nvidia/Nemotron-Labs-Diffusion-8B",
+   "max_new": 512,
+   "ar_rows": 16,
+   "save_problems": {"ar": 4, "diffusion": 1},
+   "fallbacks": ["yzhu738/FLARE-9B", "TriAD-8B"]
+  },
+  "x": {"model": "Qwen/Qwen3-8B", "temperature": 1.0, "top_p": 1.0, "batch": 64},
+  "judge2": {"model": "microsoft/phi-4"},
+  "calibration": {"min_pair_agreement": 0.8},
+  "early_stop": {"min_wellformed": 0.3, "min_rows": 100},
+  "pilot": {
+   "problems": 200, "samples": 16, "seed": 20261222, "split_seed": 20261222, "shard_problems": 25,
+   "exclude_main_pilot": true,
+   "ar_temperature": [0.6, 1.0, 1.2],
+   "d_temperature": [0.6, 1.0, 1.2], "block_length": [8, 32], "threshold": [0.9, 0.7],
+   "reference_temperature": 1.0, "floor_points": 5, "judge_samples": 8
+  },
+  "generation": {"samples": 16, "seed": 1, "ap_window": 3,
+                 "shard_problems": {"A1": 64, "A2": 64, "X": 64, "D": 16}},
+  "selection": {"k": 4, "per_source": 2, "min_distinct": 2, "candidates": 8, "judge_shard_problems": 256},
+  "study": {"name": "v10-primary", "student": "Qwen/Qwen2.5-1.5B",
+            "seeds": [11, 22, 33, 44, 55, 66, 77, 88, 99, 110, 121, 132, 143, 154, 165, 176]},
+  "conditions": {"AA": 16, "AD": 16, "HI": 16, "LO": 16, "AX": 8, "AP": 8, "DD": 8, "R": 8},
+  "match": "AA",
+  "updates": 600,
+  "record_at": 200,
+  "unsolved": {"enabled": true, "samples": 16, "problems": null},
+  "replication": {"enabled": true, "name": "v10-rep-qwen3", "student": "Qwen/Qwen3-1.7B",
+                  "conditions": ["AA", "AD", "R"], "seeds": [11, 22, 33, 44, 55], "optional": true},
+  "estimates_hours": {
+   "note": "planning estimates, not measurements. AR mode: one ar_generate call of 16 rows and 512 steps per problem; diffusion mode: one generate call per sample (Dream's measured 3.9 h per 1,000 samples is the only reference); v10/check measures both on two problems and every shard records its seconds",
+   "check": 0.5,
+   "nemotron_ar_per_1000_samples": 0.3,
+   "nemotron_diffusion_per_1000_samples": 4.2,
+   "x_per_1000_samples": 0.07,
+   "pilot_judge_pairs_per_problem": 60,
+   "h2_pairs_per_problem": 300,
+   "select_judge_pairs_per_problem": 100,
+   "unsolved_per_1000_responses": 0.02
+  }
+ },
+ "model_revisions": {
+  "nvidia/Nemotron-Labs-Diffusion-8B": "16c67f0560b912e93e0cabb6e0c4f5c3086d95fc",
+  "Qwen/Qwen3-8B": "b968826d9c46dd6066d109eabc6255188de91218",
+  "Qwen/Qwen3-1.7B": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"
+ }
+}

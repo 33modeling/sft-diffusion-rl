@@ -19,11 +19,11 @@ def ctx(tmp_path):
 
 def test_main_queue_unchanged_and_v03_last(ctx):
     from sdrl.grid import Context, build_queue
-    q = [t for t in build_queue(ctx) if not t["id"].startswith(("v05/", "v06/", "v07/", "v08/"))]   # test_v05.py, test_v06.py, test_v07.py
+    q = [t for t in build_queue(ctx) if not t["id"].startswith(("v05/", "v06/", "v07/", "v08/", "v10/"))]   # test_v05.py, test_v06.py, test_v07.py
     off = Context({**ctx.cfg, "v03": {**ctx.cfg["v03"], "enabled": False},
                    "v04": {**ctx.cfg["v04"], "enabled": False}, "v05": {**ctx.cfg["v05"], "enabled": False},
                    "v06": {**ctx.cfg["v06"], "enabled": False}, "v07": {**ctx.cfg["v07"], "enabled": False},
-                   "v08": {**ctx.cfg["v08"], "enabled": False}},
+                   "v08": {**ctx.cfg["v08"], "enabled": False}, "v10": {**ctx.cfg["v10"], "enabled": False}},
                   root=ROOT)
     off.runs = ctx.runs
     base = build_queue(off)

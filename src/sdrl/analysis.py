@@ -259,6 +259,11 @@ def analyze(ctx):
         out["v08"] = v08.analysis(ctx, values, alpha)
     except Exception as e:
         out["v08"] = {"error": f"{type(e).__name__}: {e}"[:300]}
+    try:   # sft-diffusion-v1.0 (registered 2026-12-22): its own section; an error here never breaks the report
+        from . import v10
+        out["v10"] = v10.analysis(ctx, values, alpha)
+    except Exception as e:
+        out["v10"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     try:   # sft-diffusion-v0.5 (registered 2026-12-16): its own section; an error here never breaks the report
         out["v05"] = v05.analysis(ctx, values, alpha)
         if out["v05"] is not None:
@@ -462,6 +467,9 @@ def intermediate(ctx):
     from . import v08
     for st, cond, seed, rid in v08.rl_runs(cfg, ctx):   # sft-diffusion-v0.8: path-count conditions
         out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
+    from . import v10
+    for st, cond, seed, rid in v10.rl_runs(cfg, ctx):   # sft-diffusion-v1.0: the same two series up to 600 updates
+        out.append(run_record(ctx, st, cond, seed, rid, int(v10.vcfg(cfg)["updates"]), v10.steps(cfg), True))
     return out
 
 
@@ -782,6 +790,12 @@ def report_text(result):
         lines += ["\n== sft-diffusion-v0.8", f"  analysis error: {r8['error']}"]
     elif "v08" in result:
         lines += v08.text(r8)
+    from . import v10
+    r10 = result.get("v10")
+    if r10 and r10.get("error"):
+        lines += [v10.TITLE, f"  analysis error: {r10['error']}"]
+    elif "v10" in result:
+        lines += v10.text(r10)
     if "paper" in result:
         from . import paperdata
         try:

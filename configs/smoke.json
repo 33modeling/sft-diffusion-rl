@@ -33,5 +33,20 @@
  "v06": {"task": "gsm8k", "alpha": 0.2, "k": 2, "judge": {"shard_problems": 4},
          "supplement": {"from_base": 1, "check_problems": 3}},
  "v07": {"alpha": 0.2, "temperatures": [1.5]},
- "v08": {"task": "gsm8k", "alpha": 0.2, "k": 1, "distinct": {"P1": 1, "P2": 1}}
+ "v08": {"task": "gsm8k", "alpha": 0.2, "k": 1, "distinct": {"P1": 1, "P2": 1}},
+ "v10": {"enabled": false, "task": "gsm8k", "alpha": 0.3,
+         "generator": {"model": "tiny-nemotron", "max_new": 64, "ar_rows": 4, "save_problems": {"ar": 2, "diffusion": 1}},
+         "x": {"model": "tiny-x", "batch": 8}, "judge2": {"model": "tiny-judge2"},
+         "early_stop": {"min_wellformed": 0.3, "min_rows": 8},
+         "pilot": {"problems": 8, "samples": 4, "shard_problems": 2, "exclude_main_pilot": false,
+                   "ar_temperature": [0.6, 1.0], "d_temperature": [1.0], "block_length": [8], "threshold": [0.9, 0.7],
+                   "judge_samples": 4},
+         "generation": {"samples": 4, "ap_window": 2, "shard_problems": {"A1": 4, "A2": 4, "X": 4, "D": 2}},
+         "selection": {"candidates": 4, "judge_shard_problems": 4},
+         "study": {"name": "v10-primary", "student": "tiny-student", "seeds": [1, 2]},
+         "conditions": {"AA": 2, "AD": 2, "HI": 2, "LO": 2, "AX": 1, "AP": 1, "DD": 1, "R": 1},
+         "updates": 4, "record_at": 2,
+         "unsolved": {"enabled": true, "samples": 2, "problems": null},
+         "replication": {"enabled": true, "name": "v10-rep", "student": "tiny-other-student",
+                         "conditions": ["AA", "AD", "R"], "seeds": [1], "optional": true}}
 }

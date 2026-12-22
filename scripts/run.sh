@@ -167,6 +167,10 @@ prefetch() {
 c = load_config('$CONFIG')
 order = [c['generators']['diffusion']['model'], c['generators']['ar']['model'], c['judge']['model']]
 order += [s['student'] for s in c['studies']] + [c['eval']['embedding_model']]
+v10 = c.get('v10') or {}
+if v10.get('enabled'):   # sft-diffusion-v1.0: its generator, the other AR family, the second judge, its students
+    order += [v10['generator']['model'], v10['x']['model'], v10['judge2']['model'], v10['study']['student']]
+    order += [v10['replication']['student']] if (v10.get('replication') or {}).get('enabled', True) else []
 pins = c.get('model_revisions', {})
 import json, sys
 seen = json.load(open('$PINS')).get('model_revisions', {})

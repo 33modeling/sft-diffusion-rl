@@ -52,7 +52,10 @@ CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planne
                     # sft-diffusion-v0.6 (v06.py): diversity contrast and supplement contrast
                     "B_HI": "dream-wide", "B_LO": "dream-narrow", "M_D": "mix-dream", "M_A": "mix-ar",
                     # sft-diffusion-v0.8 (v08.py): one / two distinct diffusion solutions, repeated to k
-                    "P1": "dream-one", "P2": "dream-two"}
+                    "P1": "dream-one", "P2": "dream-two",
+                    # sft-diffusion-v1.0 (v10.py): two AR-mode solutions plus two of another source, or four
+                    "AA": "v10-aa", "AD": "v10-ad", "HI": "v10-hi", "LO": "v10-lo", "AX": "v10-ax", "AP": "v10-ap",
+                    "DD": "v10-dd"}
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -81,6 +84,12 @@ def load_config(path=None, overrides=None):
         added = default.with_name(f"{name}.json")
         if added.exists():
             cfg = deep_update(cfg, {name: read_json(added)[name]})
+    # sft-diffusion-v1.0: configs/v10.json, its section and the pinned commits of the models only v1.0 loads
+    # (configs/h100.json stays as registered; a pin given there or in a later --config file replaces these)
+    added = default.with_name("v10.json")
+    if added.exists():
+        extra = read_json(added)
+        cfg = deep_update(cfg, {k: extra[k] for k in ("v10", "model_revisions") if k in extra})
     for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
         if part and Path(part).resolve() != default.resolve():
             cfg = deep_update(cfg, read_json(part))
@@ -514,6 +523,14 @@ def build_queue(ctx):
         out += v08_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v08/queue-error", "v08-select", "v08_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v1.0 (docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md, src/sdrl/v10.py,
+    # configs/v10.json): last. Same error rule.
+    try:
+        from .v10 import v10_tasks
+        out += v10_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v10/queue-error", "v10-check", "v10_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -978,6 +995,11 @@ def v05_executors():
     return EXECUTORS
 
 
+def v10_executors():
+    from .v10 import EXECUTORS
+    return EXECUTORS
+
+
 def v07_executors():
     from .v07 import EXECUTORS
     return EXECUTORS
@@ -1004,7 +1026,7 @@ def execute(ctx, t):
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
            "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
-           **v06_executors(), **v07_executors(), **v08_executors()}[t["kind"]]
+           **v06_executors(), **v07_executors(), **v08_executors(), **v10_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -1456,7 +1478,7 @@ def condition_examples(cond, pool_problems, selected, k):
         return base
     inter = selected["intersection"]
     sel = selected["selected"]
-    if cond == "D":
+    if cond in ("D", "R"):   # R: the reference-repeat condition of sft-diffusion-v1.0 (v10.py), the same data rule
         refs = {p["id"]: p["solution"] for p in pool_problems}
         return base + [(pid, "reference-repeat", refs[pid]) for pid in inter for _ in range(k)]
     src = CONDITION_SOURCE[cond]

@@ -168,6 +168,22 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v1.0: same weights, two decoding modes (registered 2026-12-22)
+
+docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md (Korean), settings in configs/v10.json, code in src/sdrl/v10.py
+and src/sdrl/nemotron.py. Listed last in the queue (ids `v10/...`, blocks `v10-check`, `v10-pilot`, `v10-generate`,
+`v10-select`, `v10-students`, `v10-record`), run by the same commands. The generator
+`nvidia/Nemotron-Labs-Diffusion-8B` writes solutions in its AR mode (A1, A2, AP) and in its diffusion mode (D) from
+one set of weights; `Qwen/Qwen3-8B` is the other AR family (X). Order: `v10/check/v1` loads the generator and samples
+two problems in both modes (a generator that cannot be used is recorded as blocked, shown in status, and the v1.0
+tasks leave the queue) -> pilot on 200 new MATH problems -> gate `runs/sdrl/v10/decision.json` (H1: D solves problems
+A2 does not where A1 fails; H2: D adds more approach groups without an A1 solution than A2; Holm over the pair) ->
+generation over the pool in shards per problem block (D only if the gate passed) -> selection -> students
+(Qwen/Qwen2.5-1.5B, GRPO to 600 updates, held-out tracking every 25). H3: pass@1 after GRPO, AD > AA. H4: HI > LO.
+16 seeds, Holm over {H3, H4}; AX, AP, DD, R on 8 seeds are recorded. Planned cost about 1,650 GPU-hours with the
+gate passed (estimate; the diffusion-mode speed is unmeasured). The licence text of the generator has to be read by
+a human before the run. Not yet run on the H100.
+
 ## sft-diffusion-v0.8: number of distinct solutions per problem, coverage at N (registered 2026-12-17)
 
 docs/DESIGN-v0.8-solution-paths-2026-12-17.md, settings in configs/v08.json. Listed last in the queue (ids `v08/...`,
@@ -207,8 +223,9 @@ About 136 GPU-h (estimate). The manuscript calls the conditions B+, B-, M_D, M_A
                 train.py (SFT incl. GEM, GRPO with snapshots), measure.py (generation, selection, evaluation),
                 analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions),
                 v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines),
-                v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement), v08.py (v0.8 solution paths)
-    configs/    main.json, v05.json, v06.json, v07.json and v08.json (v0.5 to v0.8 settings, read after main.json), h100.json (pins), smoke.json (tiny
+                v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement), v08.py (v0.8 solution paths),
+                v10.py (v1.0 same weights, two decoding modes), nemotron.py (wrapper around the v1.0 generator)
+    configs/    main.json, v05.json, v06.json, v07.json, v08.json and v10.json (v0.5 to v1.0 settings, read after main.json), h100.json (pins), smoke.json (tiny
                 settings for the tests), prereg.json
     scripts/run.sh   the three commands
     data/       processed/ (training and evaluation data), calibration/ (judge calibration set)

@@ -46,6 +46,26 @@ v0.x에서 v1.0의 근거가 되는 결과는 세 가지다.
 2. `generate`와 `ar_generate`가 온도와 시드를 받는지 원격 코드에서 확인한다. 받지 않으면 logits에 직접 온도를 적용하는 얇은 래퍼를 쓴다.
 3. 조건이 맞지 않으면 다음 순서로 바꾼다: `yzhu738/FLARE-9B` (한 가중치 두 모드, 비상업 연구 라이선스), TriAD-8B (라이선스 미확인).
 
+### E0 확인 결과 (2026-12-22, 원격 코드를 읽어 확인. 실제 가중치로는 실행하지 않았다)
+
+- 확인한 판: 저장소 커밋 `16c67f0560b912e93e0cabb6e0c4f5c3086d95fc`의 `modeling_nemotron_labs_diffusion.py`. `configs/v10.json`이 이 커밋을 고정한다.
+- 라이선스: 모델 카드 태그는 `other` / `nvidia-nemotron-open-model-license`이고 접근 제한(gated)은 없다. **본문은 아직 읽지 않았다. 연구 사용과 생성물 공개가 허용되는지는 사람이 본문을 읽고 판단한다.** 코드는 이 판단을 하지 않는다.
+- 요구 버전: `transformers>=5.0.0`. 이 저장소 환경은 5.14.1이라 별도 환경이 필요 없다.
+- `ar_generate(prompt_ids, max_new_tokens=128, temperature=0.0, eos_token_id=None, max_thinking_tokens=None, end_think_token_id=None)`: 온도를 받는다. 시드, attention mask, top-p, top-k 인자는 없다. 모든 행이 같은 단계에서 종료 토큰을 뽑아야 멈추므로 한 행이 끝난 뒤에도 그 행에 토큰이 이어진다.
+- `generate(prompt_ids, max_new_tokens, block_length, threshold=None, causal_context=True, temperature=0.0, eos_token_id=None, ...)`: 온도를 받는다. 시드 인자는 없다. `max_new_tokens`가 `block_length`의 배수여야 한다. 한 행이 종료 토큰에 닿으면 배치 전체의 현재 블록 채우기를 멈추므로 여러 행을 함께 넣으면 다른 행에 마스크 토큰이 남는다.
+- 두 함수 모두 온도를 받으므로 logits에 온도를 직접 적용하는 래퍼는 필요 없었다. 대신 `src/sdrl/nemotron.py`가 다음을 맡는다.
+  - 시드: 호출 직전에 표본 시드로 torch 난수를 고정한다.
+  - AR 모드: 같은 문제의 표본 16개를 한 호출로 뽑고(프롬프트 길이가 같아 패딩이 없다) 첫 종료 토큰에서 자른다.
+  - diffusion 모드: 한 호출에 한 행만 넣는다. 종료 토큰 앞에 마스크가 남은 응답은 끝나지 않은 응답으로 센다.
+  - bf16 확률로 `torch.multinomial`을 부르는 곳은 float32로 바꿔 뽑는다.
+  - 함수가 없거나 온도 인자가 없으면 `v10/check`가 `blocked`로 기록하고 v1.0 작업을 큐에서 뺀다. 나머지 큐는 계속 돈다.
+- 대체 순서는 그대로다. `yzhu738/FLARE-9B`는 API 조회가 HTTP 307로 끝나 확인하지 못했다. 대체 모델을 쓰려면 새 등록이 필요하다.
+- 설계와 다르게 구현한 것
+  - AP: 문제의 A1 표본 중 앞 3개를 프롬프트에 보여 주고 다른 방법으로 풀라고 한 번에 지시한다. 이 모델의 함수가 attention mask를 받지 않아 v0.x의 순차 방식을 쓰지 않았다.
+  - 판정 보정: 저장소의 `data/calibration` 접근 라벨만 쓴다. HARP 풀이 쌍은 저장소에 없어 쓰지 않았다.
+  - E5의 FLARE-9B 반복은 구현하지 않았다.
+  - D 설정 탐색은 앞 반 100문제에서만 하고, 고른 설정 하나만 뒤 반에서 다시 뽑는다.
+
 ## 4. 실험
 
 ### E1. 예비 실험: 한쪽만 푸는 문제와 한쪽만 내는 접근 (학생 없음)
@@ -166,6 +186,6 @@ D의 표본당 시간이 Dream(3.9 h/1,000표본)과 같다면 E2의 D 부분만
 ## 11. 실행 순서
 
 1. E0 확인(라이선스, 생성 함수 인자).
-2. 코드: `src/sdrl/v10.py`, `configs/v10.json`, `configs/prereg.json`의 `v10`. 기존 큐는 건드리지 않고 별도 블록으로 둔다.
+2. 코드: `src/sdrl/v10.py`(큐 작업, 관문, 선택, 분석, report 절), `src/sdrl/nemotron.py`(두 생성 함수 래퍼), `configs/v10.json`, `configs/prereg.json`의 `v10`, 시험 `tests/test_v10.py`. 작업 id는 `v10/...`이고 큐의 맨 끝에 붙는다. 기존 큐는 건드리지 않는다.
 3. 명령은 `bash scripts/run.sh`, `status`, `report` 그대로다. 결과는 기존 report에 v1.0 절로 들어간다.
 4. E1 → 관문 → E2 → E3·E4 → E5.

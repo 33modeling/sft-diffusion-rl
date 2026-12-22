@@ -49,7 +49,15 @@ the Dream pilot once more with answer-conditioned infilling; if that fails too, 
 outcome is recorded as negative. The code decides; you only read the file.
 
 **Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.6,
-v0.4, v0.3, v0.5, v0.7, v0.8):
+v0.4, v0.3, v0.5, v0.7, v0.8, v1.0):
+- v1.0 (`docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md`; ids `v10/...`; always listed, last in the queue;
+  screen rows `v1.0 ...`): one generator (`nvidia/Nemotron-Labs-Diffusion-8B`) in AR mode and diffusion mode, its own
+  hypotheses H1 to H4 (report part `== sft-diffusion-v1.0`). Tasks appear in steps: `v10/check/v1`, then the pilot,
+  then after the gate (`runs/sdrl/v10/decision.json`) generation, selection and 96 + 15 experiments of 600 GRPO
+  updates. Two screen lines need a report and no action: `v1.0 blocked: ...` (the generator cannot be used;
+  `runs/sdrl/v10/blocked.json` holds the reason; the v1.0 tasks left the queue) and `v1.0 gate not passed ...`
+  (registered negative outcome; only conditions AA, AX, AP, R run). A task that fails with `EarlyStop` wrote
+  malformed generator output: report its message and the task's `partial.jsonl` path.
 - Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
   Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
   evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
@@ -138,7 +146,7 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
   with no progress record for 30 min or no lease heartbeat for 5 min. Then one line per working node: its tasks as
   `preparation (<stage>)` or `<student> <dataset> (<step>)`; steps are SFT, SFT eval, RL, RL eval, curve.
-- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 `, `v0.7 `, `v0.8 ` prefixes for follow-ups; finished
+- **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 `, `v0.7 `, `v0.8 `, `v1.0 ` prefixes for follow-ups; finished
   rows fold into `finished (N stages)`). `finish` stays `unknown` until finished tasks give a measured speed.
 - **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
   one of their own tasks on a GPU or restarting by itself; `+ N preparation tasks` = shared preparation on GPUs now,
@@ -257,6 +265,7 @@ progress. The rules of 8.2 to 8.5 stay in force: they are how the next case of t
 |---|---|---|---|
 | training (SFT, RL) | the state after every update: `latest.next.json` first, then `latest.pt`, then `latest.json` | `latest.pt` + `latest.json` | the update that was running; a kill between the files loses nothing |
 | generation shard, AR | rows after every block | `partial.jsonl` | the block that was running |
+| generation shard, v1.0 (`v10/...gen...`) | rows after every block: 4 problems in AR mode, 1 problem in diffusion mode; a start that continues prints `sampling continues: N of M responses ...` | `partial.jsonl` | the block that was running |
 | generation shard, Dream | every finished batch of the running block, about once an hour and at once on SIGTERM/SIGINT; the rows of a finished block go to `partial.jsonl` | `chunks.jsonl`, `partial.jsonl` | nothing on a stop signal; up to one hour on a hard kill |
 | evaluation (SFT eval, RL eval, curve) | finished responses, same rhythm | `<name>.partial.jsonl` | the same |
 | judging | finished judgments (cache) | `judgments.jsonl` | the call that was running |
@@ -350,7 +359,7 @@ How (CPU only, starts nothing on GPUs, safe to repeat; never two at the same tim
    `== pilot decision` part (chosen settings and the diversity check) once it exists; from `== analysis` every
    hypothesis line (H1 to H4 and the secondary lines) with mean difference, p-value and verdict; then the same lines
    of each follow-up part that has finished runs (`== Planned Diffusion follow-up`, `== sft-diffusion-v0.3` to
-   `== sft-diffusion-v0.8`). Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
+   `== sft-diffusion-v0.8`, `== sft-diffusion-v1.0`). Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
    From `== sft-diffusion-v0.8` send H20 and H21, then the `coverage at N` rows as printed, under the word
    `recorded` (or its `not available: ...` line).
    `== manuscript values` (tagged lines `AUC`, `INTER`, `TRACK`, `GEN`, `EX`, `RLGAIN`, `LONGRL`, `FIT`, `COMPUTE`,

@@ -59,7 +59,11 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           # sft-diffusion-v0.7 (docs/DESIGN-v0.7-noise-placement-2026-12-17.md), last
           ("v07-pilot", "v0.7 noise placement", "tasks"),
           # sft-diffusion-v0.8 (docs/DESIGN-v0.8-solution-paths-2026-12-17.md), last
-          ("v08-select", "v0.8 path-count data", "tasks"), ("v08-students", "v0.8 path-count runs", "tasks"))
+          ("v08-select", "v0.8 path-count data", "tasks"), ("v08-students", "v0.8 path-count runs", "tasks"),
+          # sft-diffusion-v1.0 (docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md), last
+          ("v10-check", "v1.0 model check", "tasks"), ("v10-pilot", "v1.0 pilot", "tasks"),
+          ("v10-generate", "v1.0 generation", "tasks"), ("v10-select", "v1.0 selection", "tasks"),
+          ("v10-students", "v1.0 students", "tasks"), ("v10-record", "v1.0 unsolved", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s
@@ -923,6 +927,11 @@ def pilot_lines(model, ctx, width):
         u = read(path) or {}
         out.append(paint(clip(f"   left out: {u.get('model')} could not be downloaded ({u.get('error', '')[:120]}); "
                               "its study is skipped and reported as not run", width), "warn"))
+    try:   # sft-diffusion-v1.0: a blocked generator, a gate that did not pass
+        from .v10 import status_lines
+        out += [paint(clip("   " + x, width), "warn") for x in status_lines(runs)]
+    except Exception:  # noqa: BLE001 - status never fails on this
+        pass
     return out
 
 
@@ -1304,13 +1313,20 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "v06-students": "v0.6 students: does diversity help RL",
               "v07-pilot": "v0.7 where the decoding noise is placed (early, middle, late, every step)",
               "v08-select": "v0.8 write the added solutions (one / two distinct diffusion solutions, repeated)",
-              "v08-students": "v0.8 students: how many distinct solutions per problem before RL"}
+              "v08-students": "v0.8 students: how many distinct solutions per problem before RL",
+              "v10-check": "v1.0 the generator loads and both modes return text (blocked if not)",
+              "v10-pilot": "v1.0 pilot: what the diffusion mode solves and writes that the AR mode does not",
+              "v10-generate": "v1.0 generation over the pool (AR mode twice, other AR family, AR told to differ, diffusion mode)",
+              "v10-select": "v1.0 group and select the four added solutions of every condition",
+              "v10-students": "v1.0 students: SFT on mixed sources, GRPO to 600 updates",
+              "v10-record": "v1.0 training problems the SFT-only student never solves"}
 
 
 def _study(block):
     return "v0.3" if block.startswith("v03") else "v0.4" if block.startswith("v04") else \
         "v0.5" if block.startswith("v05") else "v0.6" if block.startswith("v06") else \
         "v0.7" if block.startswith("v07") else "v0.8" if block.startswith("v08") else \
+        "v1.0" if block.startswith("v10") else \
         "planned diffusion" if block.startswith("pd-") else "main study"
 
 
@@ -1352,7 +1368,7 @@ def speed_lines(model, running, width):
 
 
 
-EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|v10|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
 STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
 
 
@@ -1481,7 +1497,7 @@ def compact(model, *, root=None, width=None):
     for x in exps:
         name = ("v0.3 " if x["study"] == "v0.3" else "v0.4 " if x["study"] == "v0.4" else
                 "v0.5 " if x["study"] == "v0.5" else "v0.6 " if x["study"] == "v0.6" else
-                "v0.8 " if x["study"] == "v0.8" else
+                "v0.8 " if x["study"] == "v0.8" else "v1.0 " if x["study"] == "v1.0" else
                 "PD " if x["study"] == "planned diffusion" else "") + \
             f"{x['model']} {x['task']}"
         groups.setdefault((x["study"] != "main study", x["study"], name), []).append(x)
@@ -1524,6 +1540,11 @@ def compact(model, *, root=None, width=None):
     notes += idle_lines(model, idle, running)
     if (Path(model["runs"]) / "STOP").exists():
         notes.append("STOP REQUESTED: workers stop after their current task")
+    try:   # sft-diffusion-v1.0: a blocked generator, a gate that did not pass
+        from .v10 import status_lines
+        notes += status_lines(model["runs"])
+    except Exception:  # noqa: BLE001 - status never fails on this
+        pass
     last = max((m["t"] for m in model.get("measured") or [] if m.get("t")), default=None)
     lines = sb.screen("sft-diffusion-rl", code_version(root or Path(__file__).resolve().parents[2]), now, rows, box,
                       lo=lo, hi=hi, gpus=sum(w["gpus"] for w in live if w["host"] in working) or None,
@@ -1534,6 +1555,10 @@ def compact(model, *, root=None, width=None):
         # 12-16: the box counts experiments, which do not move while shared preparation runs (DONE 31 of 170 for
         # 21 h with 16 workers on generation); a reader of the box alone saw a stopped run. The last box line
         # carries the preparation progress until preparation is finished.
+        if "ALL DONE" in lines[-1]:
+            # the experiments of a staged block are listed only after its preparation (v1.0 students after its
+            # gate): with preparation left, the experiments listed so far being done is not the end of the run
+            lines[-1] = lines[-1].replace("ALL DONE", "NOT FINISHED (preparation left) · experiments listed so far: done", 1)
         lines[-1] += f" · preparation {pdone:,} of {len(prep):,} done ({100 * pdone / len(prep):.1f}%)"
     return "\n".join(lines) + "\n"
 

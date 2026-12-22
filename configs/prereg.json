@@ -94,7 +94,8 @@
   "2026-12-16 addition while the main study runs (sft-diffusion-v0.6; no v0.6 task had run, no student result was looked at): does the diversity of the diffusion solutions help RL: B_HI against B_LO (one source, many against few approaches, H16) and M_D against M_A (AR' solutions completed with diffusion or plain AR, H17), stored solutions only. docs/DESIGN-v0.6-diversity-for-rl-2026-12-16.md; configs/v06.json; src/sdrl/v06.py.",
   "2026-12-17 bug fix, no design change: long sampling tasks (evaluations, Dream shards) save finished batches about once an hour and continue from them after a node stops (src/sdrl/resume.py, measure.py); a training checkpoint survives a kill between its two files (train.py). Seeds, batches and samples are unchanged; v04 hash of src/sdrl/measure.py updated.",
   "2026-12-17 addition while the main study runs (sft-diffusion-v0.7; no v0.7 task had run, no pilot decision or student result was looked at): where the decoding noise is placed. The early noise window of v0.4 (0.25 of the steps, T_e 1.5 and 2.0) is moved to the middle and the end of the denoising trajectory, and the noise is applied at every step; H18 approach count early > late, H19 accuracy early > every step (Holm over the pair, paired t over the pilot problems). No RL stage, no change to the data of any study. The sampler's changed window gets a start (DreamRuntime.sample early_start, measure._sample early_start_fraction): with start 0 the call and the stored settings are as before; v04 hashes of src/sdrl/runtime.py and src/sdrl/measure.py updated. The settings are the new file configs/v07.json; the v0.7 tasks are listed last. Details: section v07, docs/DESIGN-v0.7-noise-placement-2026-12-17.md.",
-  "2026-12-17 addition while the main study runs (sft-diffusion-v0.8; no v0.8 task had run, no pilot decision or student result was looked at): number of distinct diffusion solutions per problem before RL. Conditions P1 (the first selected diffusion solution k times) and P2 (the first two, k/2 times each) on the main intersection, trained for the update count of B (study primary-paths, the primary student, task and seeds); H20 pass@1 after GRPO B > P1, H21 P2 > P1 (Holm over the pair, paired t over the seeds; B is the primary study's run). No new generation. Also recorded without a hypothesis, from stored judgments only: the approach coverage at N samples. Every earlier task, setting and hypothesis is unchanged; the v0.8 tasks (v08/) are listed last. docs/DESIGN-v0.8-solution-paths-2026-12-17.md, configs/v08.json, src/sdrl/v08.py, tests/test_v08.py."
+  "2026-12-17 addition while the main study runs (sft-diffusion-v0.8; no v0.8 task had run, no pilot decision or student result was looked at): number of distinct diffusion solutions per problem before RL. Conditions P1 (the first selected diffusion solution k times) and P2 (the first two, k/2 times each) on the main intersection, trained for the update count of B (study primary-paths, the primary student, task and seeds); H20 pass@1 after GRPO B > P1, H21 P2 > P1 (Holm over the pair, paired t over the seeds; B is the primary study's run). No new generation. Also recorded without a hypothesis, from stored judgments only: the approach coverage at N samples. Every earlier task, setting and hypothesis is unchanged; the v0.8 tasks (v08/) are listed last. docs/DESIGN-v0.8-solution-paths-2026-12-17.md, configs/v08.json, src/sdrl/v08.py, tests/test_v08.py.",
+  "2026-12-22 addition (sft-diffusion-v1.0; no v1.0 task had run): same weights, two decoding modes. Generator nvidia/Nemotron-Labs-Diffusion-8B in AR mode (A1, A2, AP) and diffusion mode (D), Qwen/Qwen3-8B as the other AR family (X). Gate on 200 new pilot problems: H1 (D solves what A2 does not, where A1 fails; exact sign test) or H2 (D adds more approach groups without an A1 solution than A2; paired t under judge 1, same sign under judge 2), Holm over the pair. Students (Qwen/Qwen2.5-1.5B, MATH, 600 GRPO updates, 200 recorded): H3 AD > AA and H4 HI > LO on pass@1, 16 seeds, Holm over the pair; AX, AP, DD, R on 8 seeds recorded. The settings are the new file configs/v10.json; the v1.0 tasks are listed last; nothing of v0.x changes. Details: section v10, docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md."
  ],
  "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
  "planned_diffusion": {
@@ -534,6 +535,142 @@
    "configs/v08.json": "4231fe6cfaf44b5853083d739a3da607a3722635064c620bcb4c1c1694b7b359",
    "src/sdrl/v08.py": "6216f5b31cedf4876787d351b6907765d54bf6c92d92e479728f69b7547d0cca",
    "docs/DESIGN-v0.8-solution-paths-2026-12-17.md": "f8ff33910cab58e47f2661317de5c5dc66037f4f4bbb37abcfa4b794e8131369"
+  }
+ },
+ "v10": {
+  "registered": "2026-12-22, sft-diffusion-v1.0; before any v1.0 task ran and before any output of the v1.0 generator was looked at",
+  "registered_before_any_v10_run": true,
+  "design": "docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md",
+  "code": "src/sdrl/v10.py and src/sdrl/nemotron.py (the wrapper around the generator's two sampling functions); settings in configs/v10.json (read by grid.load_config after configs/main.json and configs/v05.json to configs/v08.json, which are unchanged)",
+  "scope": "hypotheses H1-H4 below are those of sft-diffusion-v1.0 and are separate from H1-H21 of v0.x, which are unchanged with their conditions and every task; the v1.0 tasks (v10/) are listed last (tests/test_v10.py)",
+  "generator": "nvidia/Nemotron-Labs-Diffusion-8B at the commit pinned in configs/v10.json, not fine-tuned: A = ar_generate, D = generate(block_length, threshold) on the same weights; X = Qwen/Qwen3-8B. If the check task v10/check records the generator as blocked, no v1.0 task runs and no hypothesis is tested; the fallback order is yzhu738/FLARE-9B, then TriAD-8B, each a new registration",
+  "pilot": {
+   "problems": "200 MATH training problems, 40 per level, seed 20261222, none of the v0.x pilot problems; split 100/100 (level-stratified, split seed 20261222) into a choosing half and a test half",
+   "samples": "16 per problem and stream: A1 and A2 (AR mode, different seeds) at temperatures 0.6, 1.0, 1.2; X; D at temperature {0.6, 1.0, 1.2} x block_length {8, 32} x threshold {0.9, 0.7}, searched on the choosing half only; the chosen D setting is then sampled on the test half",
+   "choice": "among settings with accuracy on the choosing half of at least A1(T=1.0) minus 5 points: A = the temperature with the most approaches per problem (judge 1; distinct equation sets if the calibration fallback holds), D = the setting with the most problems solved by D and not by the chosen A1 stream; ties by accuracy, then by listed order. A setting stopped early for malformed output is not eligible; if no D setting is eligible the most accurate is used and recorded as below the floor",
+   "early_stop": "a sample shard stops once the upper 95% bound of its share of well-formed responses (non-empty, ended, answer marker present) is below 0.30 after at least 100 rows; a searched D setting is then recorded as unusable, any other stream fails the task"
+  },
+  "conditions": {
+   "AA": "references + 2 A1 + 2 A2 solutions per problem of the intersection",
+   "AD": "references + 2 A1 + 2 D",
+   "HI": "references + 2 A1 + 2 D chosen from the first 8 candidates of each to cover the most joint approach groups",
+   "LO": "references + 2 A1 + 2 D chosen to cover the fewest joint approach groups",
+   "AX": "references + 2 A1 + 2 X",
+   "AP": "references + 2 A1 + 2 AP (AR mode shown the first 3 A1 samples of the problem and told to solve it differently)",
+   "DD": "references + 4 D (cycled when a problem has fewer than 4)",
+   "R": "references repeated to AA's number of SFT updates",
+   "intersection": "pool problems where every generated source (A1, A2, X, AP, and D when the gate passed) has at least 2 verified, distinct solutions; every condition adds 4 solutions on the same problems and trains for AA's number of SFT updates"
+  },
+  "conditions_seeds": {
+   "AA": 16,
+   "AD": 16,
+   "HI": 16,
+   "LO": 16,
+   "AX": 8,
+   "AP": 8,
+   "DD": 8,
+   "R": 8
+  },
+  "study": "v10-primary: Qwen/Qwen2.5-1.5B on MATH, MATH-500, the main SFT, GRPO and evaluation settings; replication v10-rep-qwen3 (Qwen/Qwen3-1.7B, conditions AA, AD, R, 5 seeds, optional, outside the primary tests)",
+  "hypotheses": {
+   "H1": {
+    "comparison": "D solves > A2 solves, on the test-half problems where all 16 A1 samples are wrong",
+    "metric": "problem solved = at least one verified sample among the 16",
+    "test": "one-sided exact sign test on the discordant problems (D only against A2 only), Holm over {H1, H2}, alpha 0.05; no judge"
+   },
+   "H2": {
+    "comparison": "D > A2 in approach groups that hold no A1 solution",
+    "metric": "per test-half problem where A2 and D each have at least 2 verified distinct solutions (first 8 candidates per source): groups of the joint clustering (A1, A2, D, X candidates) that hold a solution of the source and none of A1",
+    "test": "one-sided paired t over the problems under judge 1 (Qwen/Qwen3-14B), Holm over {H1, H2}, alpha 0.05; supported only if the mean difference under judge 2 (microsoft/phi-4) is also above 0. If the pair agreement of either judge on the calibration data is below 0.80, distinct equation sets replace the judge for H2, for the choice of A and for HI/LO, and this is recorded"
+   },
+   "H3": {
+    "comparison": "AD > AA",
+    "metric": "pass@1 on MATH-500 after 600 GRPO updates",
+    "test": "one-sided paired t over the 16 seeds, Holm over {H3, H4}, alpha 0.05"
+   },
+   "H4": {
+    "comparison": "HI > LO",
+    "metric": "pass@1 on MATH-500 after 600 GRPO updates",
+    "test": "one-sided paired t over the 16 seeds, Holm over {H3, H4}, alpha 0.05"
+   }
+  },
+  "families": {
+   "gate": [
+    "H1",
+    "H2"
+   ],
+   "primary": [
+    "H3",
+    "H4"
+   ]
+  },
+  "gate": "passes if H1 or H2 is supported after Holm over the pair (runs/sdrl/v10/decision.json). If it does not pass: no diffusion-mode generation, no AD, HI, LO, DD runs, H3 and H4 are not tested, and the outcome is recorded as negative; AA, AX, AP and R still run",
+  "seeds": {
+   "v10-primary": [
+    11,
+    22,
+    33,
+    44,
+    55,
+    66,
+    77,
+    88,
+    99,
+    110,
+    121,
+    132,
+    143,
+    154,
+    165,
+    176
+   ],
+   "v10-rep-qwen3": [
+    11,
+    22,
+    33,
+    44,
+    55
+   ],
+   "generation": 1,
+   "pilot": 20261222
+  },
+  "endpoint": {
+   "updates": 600,
+   "also_recorded_at": 200,
+   "note": "the tests use the evaluation after update 600; the differences at update 200 come from the held-out tracking subset and are recorded without a decision"
+  },
+  "recording": "training-batch reward after every update (updates.jsonl) and held-out reward every 25 updates from the saved snapshots (track), kept as two separate series in runs/analysis/intermediate.jsonl",
+  "recorded_without_decision": "X against A2 and D against X for both pilot measures; H2 under judge 2 and under equation sets; solved-problem unions; AD - AX and AD - AP (two-sided p and 95% interval); AD - R, DD - AA, AA - R, AX - AA, AP - AA; pass@1 before RL, pass@16 and AUC after RL for AD - AA and HI - LO; every difference at update 200; the share of training groups with no correct response every 25 updates; MATH-500 by level band (1-2, 3, 4-5); training problems the SFT-only AA student (seed 11) never solves in 16 samples and how many of them A1 or A2 and A1 or D cover; the replication study",
+  "deviations_from_design": [
+   "AP is sampled in one pass with the first 3 A1 samples of the problem shown in the prompt (the generator's functions take no attention mask, so the sequential prompting of v0.x is not used)",
+   "judge calibration uses the approach labels stored in data/calibration only; HARP solution pairs are not in the repository and are not used",
+   "the generator-level replication with FLARE-9B (E5) is not implemented"
+  ],
+  "planned_gpu_hours": {
+   "check": 0.5,
+   "pilot": 95.8,
+   "generation": 618.7,
+   "selection": 20.3,
+   "students": 915.5,
+   "unsolved": 2.4,
+   "total": 1653.2,
+   "note": "estimates, not measurements (sum of the queue's planning hours with the gate passed); the diffusion-mode speed is unmeasured and assumed from Dream"
+  },
+  "literature": [
+   "2606.01774",
+   "2608.25428",
+   "2509.11252",
+   "2609.37868",
+   "2510.10925",
+   "2506.07962",
+   "2512.11470",
+   "2606.29985"
+  ],
+  "files_sha256": {
+   "configs/v10.json": "1317a6d6606131933a594b997a25e1fc1ade984f1d9067f7790a59f6233ff964",
+   "src/sdrl/v10.py": "a0e208fa867d6240cea0e35c20a085d26614923adfac6c737ab26bdcde438311",
+   "src/sdrl/nemotron.py": "0ba2723208ac92e60883e432d8900b93eb36e17b79d5981e5c27fbaa8533f3c6",
+   "docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md": "f2c8f0962f7b1fe37bd05a10c11eb2a6ade16a2ce052b9985d50b5c1fbb85661"
   }
  }
 }
