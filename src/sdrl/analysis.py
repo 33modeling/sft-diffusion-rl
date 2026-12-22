@@ -338,6 +338,12 @@ def planned_text(r):
                      f"training examples {g['examples']} (longer than the generation length: "
                      f"{g['dropped_longer_than_generation_length']}), {g['updates']} updates, loss "
                      f"{fmt(g['loss_first'], 3)} -> {fmt(g['loss_last'], 3)}, attention {g['attention']}")
+        if g.get("kept_before_reread") is not None:   # pd-render-v2 (12-20): the kept share depends on code repairs
+            n = g["annotated"] or 1
+            lines.append(f"  of these: kept as answered {g['kept_before_reread']} ({fmt(100 * g['kept_before_reread'] / n, 1)}%), "
+                         f"kept after the stored answers were repaired and read again {g.get('kept_by_reread')} "
+                         f"(read again {g.get('reread')}); kept rows with a repair {g.get('kept_with_repairs')}; repairs "
+                         f"{json.dumps(g.get('repairs') or {}, sort_keys=True)}")
     d = r.get("pilot")
     if d:
         lines.append(f"  PD pilot (floor {fmt(100 * d['floor'], 1)}%):")
@@ -614,19 +620,28 @@ def curves(ctx):
 
 
 def gpu_hours(ctx):
+    """Per block: distinct finished tasks, finished runs (a task finished again, e.g. the Planned Diffusion
+    annotate shards redone under pd-annotate-v2, is one task and two runs), measured GPU hours of every run (the
+    compute spent, repeated runs included) and planned GPU hours of each distinct task once."""
     by_block, by_id = {}, {t["id"]: t for t in build_queue(ctx)}
     for log in sorted((ctx.runs / "queue-logs").glob("*.jsonl")):
-        for line in log.read_text().splitlines():
+        for n, line in enumerate(log.read_text().splitlines()):
             try:
                 m = json.loads(line)
             except ValueError:
                 continue
             t = by_id.get(m.get("task"))
             block = t["block"] if t else m.get("block", "?")
-            b = by_block.setdefault(block, {"tasks": 0, "gpu_hours": 0., "planned": 0.})
-            b["tasks"] += 1
+            b = by_block.setdefault(block, {"tasks": 0, "runs": 0, "gpu_hours": 0., "planned": 0., "_ids": set()})
+            b["runs"] += 1
             b["gpu_hours"] += m["hours"] * m.get("gpus", 1)
-            b["planned"] += (m.get("est_hours") or 0.) * m.get("gpus", 1)
+            key = m.get("task") or (log.name, n)   # a row without a task id counts as a task of its own
+            if key not in b["_ids"]:
+                b["_ids"].add(key)
+                b["tasks"] += 1
+                b["planned"] += (m.get("est_hours") or 0.) * m.get("gpus", 1)
+    for b in by_block.values():
+        b.pop("_ids")
     return by_block
 
 
@@ -793,9 +808,12 @@ def report_text(result):
                      f"{sum(bool(r[HELDOUT_SERIES]['points']) and not r[HELDOUT_SERIES]['missing'] for r in mine)}")
     check = result.get("intermediate_check")
     lines.append("  check: " + ("ok" if not check else f"{len(check)} problem(s): " + "; ".join(check[:10])))
-    lines.append("\n== GPU hours (measured, from runs/queue-logs) by block: tasks, measured, planned")
+    lines.append("\n== GPU hours (measured, from runs/queue-logs) by block: tasks, measured, planned (measured counts "
+                 "every finished run, repeated runs too; tasks and planned count each task once)")
     for b, v in result["gpu_hours"].items():
-        lines.append(f"  {b:<12} {v['tasks']:5d} {v['gpu_hours']:9.1f} {v['planned']:9.1f}")
+        runs = v.get("runs", v["tasks"])
+        extra = f"  ({runs} runs, {runs - v['tasks']} repeated)" if runs != v["tasks"] else ""
+        lines.append(f"  {b:<12} {v['tasks']:5d} {v['gpu_hours']:9.1f} {v['planned']:9.1f}{extra}")
     return "\n".join(lines) + "\n"
 
 

@@ -164,8 +164,29 @@ def test_sft_data_long_rl_fit_and_gpu_hours(finished):
     assert c["seeds"] == 8 and c["tasks"] == 40 and c["gpu_hours"] == pytest.approx(8 * 6.25)
     assert c["kinds"] == pytest.approx({"sft": 12.0, "eval-sft": 2.0, "grpo": 24.0, "eval-grpo": 8.0, "track": 4.0})
     assert p["compute"]["runs"]["primary-long"]["A"]["gpu_hours"] == pytest.approx(72.0)
-    assert p["compute"]["shared"]["pilot"] == {"tasks": 1, "gpu_hours": pytest.approx(0.1)}
+    assert p["compute"]["shared"]["pilot"] == {"tasks": 1, "runs": 1, "gpu_hours": pytest.approx(0.1)}
     assert "COMPUTE primary B gpu_hours 50.0 tasks 40 seeds 8 per_seed 6.25" in text
+
+
+def test_gpu_hours_count_a_task_finished_twice_once(finished):
+    """Regression (report of 2026-12-21, code ef139b8): the 15 Planned Diffusion annotate shards redone under
+    pd-annotate-v2 were counted as 30 tasks, so the GPU table summed to 4,818 tasks against 4,803. A task finished
+    again is one task and two runs; measured hours keep both runs, planned hours count the task once."""
+    import json
+    from sdrl.analysis import gpu_hours
+    from sdrl.paperdata import compute
+    ctx, _, _ = finished
+    extra = ctx.runs / "queue-logs" / "again.jsonl"
+    try:
+        extra.write_text(json.dumps({"task": "pilot/decide", "hours": 0.3, "gpus": 1, "est_hours": 0.1,
+                                     "block": "pilot"}) + "\n")
+        g = gpu_hours(ctx)["pilot"]
+        assert g["tasks"] == 1 and g["runs"] == 2
+        assert g["gpu_hours"] == pytest.approx(0.4) and g["planned"] == pytest.approx(0.1)
+        c = compute(ctx)["shared"]["pilot"]
+        assert c == {"tasks": 1, "runs": 2, "gpu_hours": pytest.approx(0.4)}
+    finally:
+        extra.unlink()
 
 
 def test_example_candidates_and_zero_accuracy_settings(finished):

@@ -574,3 +574,21 @@ def test_messy_answers_are_all_kept_with_the_original_text():
         its, reason = validate(R_SOLUTION, markup, _words)
         assert reason is None, (answer, reason)
         assert norm_space(" ".join(c["text"] for it in its for c in it)) == norm_space(R_SOLUTION)
+
+
+def test_report_prints_kept_share_before_the_code_repairs():
+    """Regression (report of 2026-12-21): the report printed only the kept share after pd-render-v2 (73.1%), not
+    how many annotations passed as answered, so the manuscript could not say that the share depends on repairs."""
+    from sdrl.analysis import planned_text
+    g = {"kept": 4991, "annotated": 6828, "kept_share": 4991 / 6828, "examples": 4575,
+         "dropped_longer_than_generation_length": 416, "updates": 641, "loss_first": 1.881, "loss_last": 0.463,
+         "attention": "dense", "kept_before_reread": 1929, "reread": 4899, "kept_by_reread": 3062,
+         "kept_with_repairs": 3100, "repairs": {"label_cut": 2000, "short_joined": 900}}
+    text = "\n".join(planned_text({"trigger": {"fired": True, "triggers": ["T2"]}, "generator": g}))
+    assert "annotation kept 4991 of 6828 (73.1%)" in text
+    assert "kept as answered 1929 (28.3%)" in text and "read again 4899" in text and "repair 3100" in text
+    old = dict(g)
+    for k in ("kept_before_reread", "reread", "kept_by_reread", "kept_with_repairs", "repairs"):
+        old.pop(k)
+    assert "kept as answered" not in "\n".join(planned_text({"trigger": {"fired": True, "triggers": ["T2"]},
+                                                              "generator": old}))

@@ -378,12 +378,19 @@ def compute(ctx):
             else:
                 if t is None:
                     unknown += 1
-                b = shared.setdefault(t["block"] if t else m.get("block", "?"), {"tasks": 0, "gpu_hours": 0.})
-                b["tasks"] += 1
+                b = shared.setdefault(t["block"] if t else m.get("block", "?"),
+                                      {"tasks": 0, "runs": 0, "gpu_hours": 0., "_ids": set()})
+                b["runs"] += 1
                 b["gpu_hours"] += hours
+                key = m.get("task") or (log.name, len(b["_ids"]))
+                if key not in b["_ids"]:   # a task finished again (e.g. a redone annotate shard) is one task
+                    b["_ids"].add(key)
+                    b["tasks"] += 1
     for conds in runs.values():
         for e in conds.values():
             e["seeds"] = len(e["seeds"])
+    for b in shared.values():
+        b.pop("_ids")
     return {"runs": runs, "shared": shared, "tasks_not_in_queue": unknown}
 
 
@@ -654,7 +661,9 @@ def text(r):
                 lines.append(f"COMPUTE {study} {cond} gpu_hours {e['gpu_hours']:.1f} tasks {e['tasks']} seeds "
                              f"{e['seeds']} per_seed {e['gpu_hours'] / max(1, e['seeds']):.2f} | {kinds}")
         for block, e in sorted(v["shared"].items()):
-            lines.append(f"COMPUTE shared {block} gpu_hours {e['gpu_hours']:.1f} tasks {e['tasks']}")
+            again = e.get("runs", e["tasks"]) - e["tasks"]
+            lines.append(f"COMPUTE shared {block} gpu_hours {e['gpu_hours']:.1f} tasks {e['tasks']}"
+                         + (f" runs {e['runs']} (repeated {again}; hours include them)" if again else ""))
         if v["tasks_not_in_queue"]:
             lines.append(f"COMPUTE log rows of tasks that are not in the queue now: {v['tasks_not_in_queue']} (counted "
                          "under their block)")
