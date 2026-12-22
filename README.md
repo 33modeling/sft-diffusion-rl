@@ -2,6 +2,8 @@
 
 > **Coding agents** · Read [AGENTS.md](./AGENTS.md) before making changes. Check for more specific guidance in the directories you will edit. If your tool skips project instructions, start with `Read AGENTS.md at the repository root and any applicable subdirectory guides before editing.`
 
+> **Status: on hold (2026-12-21).** The registered hypothesis was not supported (report of code ef139b8); all 4,803 tasks are done and nothing is queued. No new experiments are planned in this repository; the manuscript repository (sft-diffusion-rl-paper) carries the same note.
+
 Experiment code for "diffusion-widened SFT data before RL" (design v0.2.0, `docs/DESIGN.md`; registered hypotheses
 in `configs/prereg.json`).
 
