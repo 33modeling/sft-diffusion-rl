@@ -548,7 +548,7 @@
    "problems": "200 MATH training problems, 40 per level, seed 20261222, none of the v0.x pilot problems; split 100/100 (level-stratified, split seed 20261222) into a choosing half and a test half",
    "samples": "16 per problem and stream: A1 and A2 (AR mode, different seeds) at temperatures 0.6, 1.0, 1.2; X; D at temperature {0.6, 1.0, 1.2} x block_length {8, 32} x threshold {0.9, 0.7}, searched on the choosing half only; the chosen D setting is then sampled on the test half",
    "choice": "among settings with accuracy on the choosing half of at least A1(T=1.0) minus 5 points: A = the temperature with the most approaches per problem (judge 1; distinct equation sets if the calibration fallback holds), D = the setting with the most problems solved by D and not by the chosen A1 stream; ties by accuracy, then by listed order. A setting stopped early for malformed output is not eligible; if no D setting is eligible the most accurate is used and recorded as below the floor",
-   "early_stop": "a sample shard stops once the upper 95% bound of its share of well-formed responses (non-empty, ended, answer marker present) is below 0.30 after at least 100 rows; a searched D setting is then recorded as unusable, any other stream fails the task"
+   "early_stop": "a sample shard stops once the upper 95% bound of its share of well-formed responses (non-empty, ended, answer marker present) is below 0.30 after at least 100 rows; a searched setting (a D setting, or an A1 or A2 stream at a temperature other than 1.0) is then recorded as unusable, and an A temperature is unusable when either of its two streams stopped early (added 2026-12-23 before any v1.0 task ran: A2 is the baseline of H1 and H2 at the chosen temperature); the streams at temperature 1.0, X and the pool generation fail the task"
   },
   "conditions": {
    "AA": "references + 2 A1 + 2 A2 solutions per problem of the intersection",
@@ -668,7 +668,7 @@
   ],
   "files_sha256": {
    "configs/v10.json": "1317a6d6606131933a594b997a25e1fc1ade984f1d9067f7790a59f6233ff964",
-   "src/sdrl/v10.py": "a0e208fa867d6240cea0e35c20a085d26614923adfac6c737ab26bdcde438311",
+   "src/sdrl/v10.py": "66ab9dda944cbf15da17388712d33a4d704d66c13bcb1a3e2914a8f56b63397e",
    "src/sdrl/nemotron.py": "0ba2723208ac92e60883e432d8900b93eb36e17b79d5981e5c27fbaa8533f3c6",
    "docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md": "33d615870d086afa61f19ed1b81be9ba1e525a991db0348b40c81f37c75e82f1"
   }

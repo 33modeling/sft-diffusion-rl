@@ -45,7 +45,8 @@ Rules that are not in the design text, fixed here before any run:
   - Holm over {H1, H2}; the gate passes when one of them is supported.
   - a shard whose share of well-formed samples (finished, with the answer marker) cannot reach the minimum stops
     early: reference settings and the pool generation stop the task with the reasons; a searched pilot setting is
-    recorded as unusable and its remaining samples are not drawn.
+    recorded as unusable and its remaining samples are not drawn. An A temperature is unusable when either of its
+    two streams (A1, A2) stopped early: A2 is the baseline of H1 and H2 at the chosen temperature.
   - added solutions: the first two distinct verified solutions of a source in sample order; a text already taken is
     passed over. DD: the first four D solutions, cycled when D has fewer. HI / LO: two A1 and two D candidates (the
     first `candidates` of each) that cover the most / the fewest groups, ties by sample order.
@@ -901,6 +902,13 @@ def run_choose(ctx, t, out):
 
     a_keys = [s["key"] for s in pilot_settings(cfg) if s["source"] == "a1"]
     d_keys = [s["key"] for s in pilot_settings(cfg) if s["source"] == "d"]
+    # A2 is the baseline of H1 and H2 at the chosen temperature: a temperature whose A2 stream stopped early has
+    # fewer than 16 A2 samples per problem and cannot be chosen
+    for k in a_keys:
+        twin = pilot_rows(ctx, "a2" + k[2:])[1]
+        stats[k]["a2_unusable"] = twin[0] if twin else None
+        if twin and not stats[k]["unusable"]:
+            stats[k]["unusable"] = "the A2 stream of this temperature " + twin[0]
     a_ok = [k for k in a_keys if usable(k) and stats[k][field] is not None]
     a = max(a_ok, key=lambda k: (stats[k][field], stats[k]["accuracy"], -a_keys.index(k))) if a_ok else ref_key(cfg)
     only = {k: len(solved_by[k] - solved_by[a]) for k in d_keys}
@@ -1012,10 +1020,13 @@ def decide(ctx):
     family["H2"]["measure"] = measure
     passed = bool(family["H1"]["supported"] or family["H2"]["supported"])
     choose = ctx.complete("v10/pilot/choose")
+    stops = pilot_rows(ctx, "d-test")[1]
     return {"note": NOTE, "alpha": alpha, "measure": measure, "pair_agreement": agreement,
             "min_pair_agreement": float(C["calibration"]["min_pair_agreement"]),
             "chosen": {"a": choose["a"]["chosen"], "a_temperature": choose["a"]["temperature"],
                        "d": choose["d"]["chosen"], "d_below_floor": choose["d"]["below_floor"]},
+            # a test-half D shard that stopped early has fewer D samples: counted as they are (against D), and said
+            "d_test_stopped_early": stops,
             "tests": family, "h1": h1, "h2": h2,
             "gate": {"passed": passed, "rule": "H1 or H2 supported after Holm over the pair",
                      "negative": not passed},
@@ -1558,6 +1569,9 @@ def text(r):
     for src in ("j1", "j2", "equations"):
         for name, v in d["h2"][src].items():
             lines.append(fmt_test(f"  {src} {name}", {k: x for k, x in v.items() if k != "supported"}))
+    if d.get("d_test_stopped_early"):
+        lines.append(f"  NOTE: {len(d['d_test_stopped_early'])} test-half D shard(s) stopped early (fewer D samples, counted "
+                     f"as they are): {d['d_test_stopped_early'][0][:120]}")
     g = d["gate"]
     lines.append(f"  gate: {'passed' if g['passed'] else 'NOT passed (negative result recorded)'}; pool sources "
                  f"{', '.join(d['sources'])}; conditions {', '.join(d['conditions'])}")

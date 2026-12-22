@@ -612,3 +612,27 @@ def test_killed_grpo_run_continues_from_its_checkpoint(adds, tiny, tmp_path):
     assert result["updates"] == 4 and result["final_policy_hash"] == first["final_policy_hash"]
     assert result["train_rewards"] == first["train_rewards"] and [s["step"] for s in result["snapshots"]] == [1, 2, 3]
     assert [s["sha256"] for s in result["snapshots"]] == [s["sha256"] for s in first["snapshots"]]
+
+
+def test_temperature_whose_a2_stream_stopped_early_is_not_chosen(tiny, tmp_path):
+    """A2 is the baseline of H1 and H2 at the chosen temperature: with fewer A2 samples the comparison would lean
+    to the diffusion mode, so such a temperature is unusable for A."""
+    from sdrl.grid import build_queue, execute
+    ctx = world_ctx(tiny, tmp_path, "adds", {"early_stop": {"min_wellformed": 0.9, "min_rows": 4},
+                                             "pilot": {"shard_problems": 4}})
+    run_v10(ctx, only=lambda t: t["kind"] in ("data", "v10_check"))
+    bad = make_runtime(tiny["tokenizer"], "adds")
+    bad.model._text = lambda *a, **k: ("Let me think about " + "this " * 30, "cap")    # never an end token
+    ctx.nemotron_factory = lambda: bad
+    ctx._runtime.clear()
+    for t in build_queue(ctx):
+        if t["id"].startswith("v10/pilot/gen/a2-t0.6/"):
+            assert "stopped early" in execute(ctx, t)["stopped_early"]
+    ctx.nemotron_factory = lambda: make_runtime(tiny["tokenizer"], "adds")
+    ctx._runtime.clear()
+    ctx.cfg["v10"]["early_stop"] = {"min_wellformed": 0.3, "min_rows": 8}             # the other streams: as registered
+    run_v10(ctx, until=lambda t: t["id"].startswith("v10/pilot/gen/d-test"))
+    c = ctx.complete("v10/pilot/choose")
+    assert c["stats"]["a1-t0.6"]["unusable"].startswith("the A2 stream of this temperature stopped early")
+    assert c["stats"]["a1-t1"]["a2_unusable"] is None and c["stats"]["a1-t1"]["unusable"] is None
+    assert "a1-t0.6" not in c["a"]["eligible"] and c["a"]["chosen"] == "a1-t1"
