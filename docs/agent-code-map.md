@@ -12,6 +12,7 @@
 - 데이터 — `src/sdrl/data.py` · `fetch`, `eval_questions`, `build`, `build_calibration` · `fetch`, `json.dump`, `write_text`
 - `src/sdrl/models.py` · `download`, `downloads`, `cache`, `_name` · `subprocess`, `json.dump`, `write_text`
 - 학습 — `src/sdrl/train.py` · `step`, `save_adapter`, `start`, `load_adapter` · `torch`
+- 작업 배정·고장 GPU 처리 — `src/sdrl/grid.py` · `_run_queue`, `next_task`, `Health`, `StallWatch`, `_rest`; `src/sdrl/lease.py` · `left_to_others` · 테스트 `tests/test_broken_gpu.py`
 - sft-diffusion-v1.0 — `src/sdrl/v10.py` · `v10_tasks`, `run_decide`, `run_select`, `analysis`, `text` · 설정 `configs/v10.json`, 등록 `configs/prereg.json`의 `v10`(세 파일과 설계 문서의 sha256 포함. 고치면 해시도 갱신)
 - v1.0 생성기 래퍼 — `src/sdrl/nemotron.py` · `NemotronRuntime`, `check_api`, `engine` · 대역 `tests/fixtures/fake_nemotron.py`
 - 자료·설정 — `configs/main.json` · `runs`, `eval_set`, `sequences_per_update`, `updates`

@@ -26,6 +26,15 @@ def key_of(t):
     return f"{t['pair']}__{t['id'].replace('/', '~')}"
 
 
+def host_of(worker):
+    return str(worker or "").split(":")[0]
+
+
+def slot_of(worker):
+    """host:gpu of a worker name, without the process id: a worker started again on the same GPU is the same slot."""
+    return ":".join(str(worker or "").split(":")[:2])
+
+
 def worker_name():
     gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "cpu")
     return f"{socket.gethostname()}:gpu{gpu}:pid{os.getpid()}"
@@ -183,13 +192,36 @@ class Leases:
             return []
         return list(rec.get("workers") or ([rec["worker"]] if rec.get("worker") else []))
 
-    def others(self, now=None, alive=90.):
-        """Largest GPU count among other live workers that take tasks (not stopped, not parked), 0 when none."""
+    def last_failure_worker(self, t):
+        """The worker of the newest failure of `t` that still counts, or None (no record, or its count was reset)."""
+        try:
+            rec = json.loads(self.failure_path(t).read_text())
+            return rec.get("worker") if int(rec.get("count", 0)) > 0 else None
+        except (OSError, ValueError):
+            return None
+
+    def left_to_others(self, t):
+        """The next try of `t` belongs to another worker: its last failure was on this node and a worker of another
+        node that fits it is live (GPUs of one node share the driver, the disk and the memory: with two bad GPUs in
+        one node the neighbour took the second try and STOPPED the task), or it was on this GPU and another worker
+        of this node is live. Only the last failure counts, so two nodes never leave a task to each other."""
+        last = self.last_failure_worker(t)
+        if last is None or host_of(last) != host_of(self.worker):
+            return False
+        if t["gpus"] <= self.others(elsewhere=True):
+            return True
+        return slot_of(last) == slot_of(self.worker) and t["gpus"] <= self.others()
+
+    def others(self, now=None, alive=90., elsewhere=False):
+        """Largest GPU count among other live workers that take tasks (not stopped, not parked), 0 when none;
+        elsewhere: workers of other nodes only."""
         now = now or time.time()
         best = 0
         for w in self.workers():
             if w.get("worker") == self.worker or w.get("state") == "stopped" or \
                     str(w.get("reason") or "").startswith("parked"):
+                continue
+            if elsewhere and host_of(w.get("worker")) == host_of(self.worker):
                 continue
             if now - float(w.get("time", 0)) <= alive:
                 best = max(best, int(w.get("gpus") or 1))

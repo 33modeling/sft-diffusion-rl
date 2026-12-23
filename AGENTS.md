@@ -139,8 +139,8 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **Preparation lines** (until all preparation is done): the total, then one line per unfinished stage with its
   queue tasks per state, ending in `error: ...` (that error stopped the stage) or `waits for <stage>`.
 - **`idle (N nodes): <reason>`**: why live workers hold no task: `waiting for work: N wait for an earlier step, N
-  running elsewhere, N STOPPED after failures`; `parked after failures ...` (the worker failed three kinds of task
-  in a row and takes no more for now); `queue complete`. `STOP REQUESTED` = the file `runs/STOP` exists.
+  running elsewhere, N STOPPED after failures`; `parked after failures ...` (different tasks failed in a row on this
+  worker, the GPU check passes, and it takes none of those kinds for now); `queue complete`. `STOP REQUESTED` = the file `runs/STOP` exists.
 - **needs attention**: `task id · node · kind · last error`; equal errors merge into `N tasks <kind> · error · nodes`.
   Kinds: `STOPPED`, `restarts by itself`, `hung`. A `✗` line means the screen's own counts disagree.
 - **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
@@ -164,7 +164,7 @@ State words of a queue task:
 | restart by themselves / restarts by itself | failed once (the limit is 2), or its node went silent for 15 min; the next free worker retries it from what it saved (a training from its last update, a generation shard from its saved batches, an evaluation from its saved responses; section 8.1) | nothing; list it in the report |
 | waiting | an earlier step it depends on is not done | nothing; read the line of the stage it waits for |
 | STOPPED | failed 2 times; no worker takes it, and everything after it waits, until the failure records are cleared | collect the error and report; restart only as R3 |
-| hung | running, no progress record for over 30 min | section 6 |
+| hung | running, no progress record for over 30 min | section 6; after 2 hours without a sign of life the worker restarts by itself |
 
 `--full` (and the status part of the report) ends with a table of one row per stage and a box that count **queue
 tasks**, with FAILED = STOPPED + restarting: keep those numbers apart from the experiment counts above. It adds each
@@ -204,8 +204,12 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
      (a start can reset failure records). Never run `retry-failed` yourself: it clears every record, and repeated
      clearing is what kept two failing tasks rerunning for six days (12-09 to 12-15). If a task is STOPPED again
      after the start, stop and report.
-3. Leave to the queue: a first failure (retried, on another worker when one is live); a dead node (its tasks are
-   taken over after 15 min); log lines `WAIT` (under 30 GB free disk, or a model download) and `LOST`: not failures.
+3. Leave to the queue: a first failure (retried on another node when one is live, else on another GPU of this node);
+   a dead node (its tasks are taken over after 15 min); a hung task (log line `STALL`: after 2 hours without progress
+   or a file written the worker restarts, the hang counts as one failure and the task continues from what it saved);
+   a bad GPU (after 3 different tasks failed in a row, or 2 hung, with none finished in between, its worker stops when
+   an error names the GPU or the GPU check fails; else it takes other kinds of task or parks; with no other worker
+   live it rests 5 times, 31 min in all, and then stops); log lines `WAIT` (under 30 GB free disk, or a model download) and `LOST`: not failures.
 
 **Never, whatever the screen says:**
 - Delete, move, rename or edit anything under `$WORK`: task outputs, checkpoints, `.leases`, `.failures`, `.workers`,

@@ -158,6 +158,9 @@ def main(argv=None):
         except KeyboardInterrupt as stopped:
             say(f"stopped ({stopped}); task leases released")
             raise SystemExit(130)
+        if getattr(ctx, "device_hangs", False):   # the normal exit would wait for a GPU that gives no answer
+            sys.stdout.flush()
+            os._exit(1)
     elif args.action == "retry-failed":
         print(f"cleared {leases.clear_failures()} failure record(s)")
     elif args.action == "restart-failed":
