@@ -14,7 +14,8 @@
 #                                        happens next, generators, study x seed x condition grid, nodes (V8 layout)
 #   bash scripts/run.sh report           one text file (status, pilot decision, intersection difficulty, judge
 #                                        calibration, H1-H4 with Holm, secondary, exploratory tracking, per-seed values,
-#                                        generators, reward curves, GPU hours, failures); prints its path
+#                                        generators, reward curves, GPU hours, failures); prints its path, then the path
+#                                        of a short copy (60 KB at most) to paste into Overleaf
 # Storage: code in this checkout (code only), everything else under $WORK = /group-volume/<user>/sft-diffusion-rl
 # (SDRL_WORK overrides; a WORK outside /group-volume needs SDRL_ALLOW_ANY_WORK=1). Models: shared HF cache
 # /group-volume/data/hf_home when it exists and is writable, else $WORK/hf; hf-mirror.com with huggingface.co as
@@ -240,6 +241,7 @@ report() {
   local out=$WORK/logs/report-$HOST-$(date +%Y%m%d-%H%M).txt
   "$(python_path)" -m sdrl --config "$CONFIG" report --out "$out" >/dev/null
   echo "$out"
+  "$(python_path)" scripts/short_report.py "$out" || echo "(no short copy; the full file above is complete)"
 }
 
 case "$ACTION" in

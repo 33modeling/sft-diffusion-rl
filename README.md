@@ -37,7 +37,7 @@ loss and mixed-reward fraction.
 
     bash scripts/run.sh                    # setup once (shared), then workers on all GPUs of this node; Ctrl-C stops
     bash scripts/run.sh status [--watch]   # needs attention, nodes, stage table, box (LEFT/RUNNING/DONE/FAILED/WAITING) last; --full: details
-    bash scripts/run.sh report             # writes one text file and prints its path
+    bash scripts/run.sh report             # writes one text file and a short copy for Overleaf (60 KB at most)
 
 The same `bash scripts/run.sh` on every node: the nodes share one task queue through `$WORK` (file leases with
 heartbeats; a task of a dead node is resumed by another from its last checkpoint). At a start, a STOPPED task

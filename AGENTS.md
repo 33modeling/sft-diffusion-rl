@@ -93,7 +93,7 @@ only in the report and `runs/analysis/analysis.json`; `status` shows progress on
 
     bash scripts/run.sh                                                    # start this node's workers
     bash scripts/run.sh status [--full] [--watch [SECONDS]] [--all-nodes]  # the screen of section 3
-    bash scripts/run.sh report                                             # write one text file, print its path
+    bash scripts/run.sh report                                             # write one text file and its short copy for Overleaf, print both paths
     bash scripts/run.sh retry-failed                                       # humans only: clear every failure record
 
 - `bash scripts/run.sh` stays in the foreground until the queue is done or it is interrupted. In order it: removes
@@ -369,6 +369,14 @@ How (CPU only, starts nothing on GPUs, safe to repeat; never two at the same tim
    `== manuscript values` (tagged lines `AUC`, `INTER`, `TRACK`, `GEN`, `EX`, `RLGAIN`, `LONGRL`, `FIT`, `COMPUTE`,
    `ZERO`) holds recorded values for the paper's figures and tables: send the whole file when the human asks for
    them; do not copy these lines into a results report.
+
+**Short copy for Overleaf (user rule, 2026-12-24).** `report` also writes `<report name>-short.txt` next to the full
+file: at most 60 KB, so the human can copy all of it and paste it into Overleaf. The last line that `report` prints
+names it. When the human asks for the report, give this file. `scripts/short_report.py` makes it: it copies lines of
+the full report unchanged (tests and verdicts, status box, failures and the newest study first) and says how many
+lines each part left out. Values it leaves out are in the full file. A new report section must keep its test lines in
+the short copy; the three paper repositories (opd-multilingual, sft-diffusion-rl, offpolicy-misranking) share this
+script, so change all three together.
 
 Rules for the results you send:
 - Copy numbers, test lines and verdict words exactly as the file prints them, with the file path next to them. Never
