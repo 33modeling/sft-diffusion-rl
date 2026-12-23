@@ -2,7 +2,7 @@
 
 > **Before editing** · Read this guide and the [project overview](./README.md). Follow any more specific instructions along the path to each target file. Check the working tree for existing edits and identify the relevant tests before making changes.
 >
-> Read the [code map and focused tests](./docs/agent-code-map.md) for the files you are changing.
+> Changing code: section 10 names the file and the test for each part.
 
 You operate this experiment from this checkout on one H100 node: read the `status` screen, say what runs, what is left
 and what failed, restart only what section 5 allows, and report to the human. If this guide and a repo file disagree,
@@ -139,8 +139,7 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **Preparation lines** (until all preparation is done): the total, then one line per unfinished stage with its
   queue tasks per state, ending in `error: ...` (that error stopped the stage) or `waits for <stage>`.
 - **`idle (N nodes): <reason>`**: why live workers hold no task: `waiting for work: N wait for an earlier step, N
-  running elsewhere, N STOPPED after failures`; `parked after failures ...` (different tasks failed in a row on this
-  worker, the GPU check passes, and it takes none of those kinds for now); `queue complete`. `STOP REQUESTED` = the file `runs/STOP` exists.
+  running elsewhere, N STOPPED after failures`; `parked after failures ...` (section 5.1); `queue complete`. `STOP REQUESTED` = the file `runs/STOP` exists.
 - **needs attention**: `task id · node · kind · last error`; equal errors merge into `N tasks <kind> · error · nodes`.
   Kinds: `STOPPED`, `restarts by itself`, `hung`. A `✗` line means the screen's own counts disagree.
 - **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
@@ -161,10 +160,10 @@ State words of a queue task:
 | done | its `COMPLETE.json` exists | nothing |
 | running | a live worker holds its lease | nothing |
 | can start | its inputs are done, no worker took it yet | nothing while nodes work; section 6 if none does |
-| restart by themselves / restarts by itself | failed once (the limit is 2), or its node went silent for 15 min; the next free worker retries it from what it saved (a training from its last update, a generation shard from its saved batches, an evaluation from its saved responses; section 8.1) | nothing; list it in the report |
+| restart by themselves / restarts by itself | failed once (the limit is 2), or its node went silent; another worker continues it (sections 5.1 and 8.1) | nothing; list it in the report |
 | waiting | an earlier step it depends on is not done | nothing; read the line of the stage it waits for |
 | STOPPED | failed 2 times; no worker takes it, and everything after it waits, until the failure records are cleared | collect the error and report; restart only as R3 |
-| hung | running, no progress record for over 30 min | section 6; after 2 hours without a sign of life the worker restarts by itself |
+| hung | running, no progress record for over 30 min | sections 5.1 and 6 |
 
 `--full` (and the status part of the report) ends with a table of one row per stage and a box that count **queue
 tasks**, with FAILED = STOPPED + restarting: keep those numbers apart from the experiment counts above. It adds each
@@ -182,7 +181,7 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
 | `runs/.failures/<key>.json` | per failed task: `task`, `count`, `worker`, `time`, `error` (end of the traceback); key = `sdrl__` + task id with `/` written as `~` |
 | `runs/.leases/<key>/owner.json`, `runs/.workers/*.json`, `runs/queue-logs/*.jsonl` | who runs a task now (worker = host:gpu:pid, start, last heartbeat); worker heartbeats with state and idle reason; finished tasks with measured hours |
 | `runs/analysis/analysis.json`, `intermediate.jsonl` | the numbers behind the report |
-| `$WORK/logs/queue-<host>-gpu<ids>.log` | worker log; lines `start <id>`, `done  <id> in ...h`, `FAIL  <id> (n/2): <error>`, `WAIT  ...`, `LOST  ...`, `queue idle: ...`, `stopping this worker: ...` |
+| `$WORK/logs/queue-<host>-gpu<ids>.log` | worker log; lines `start <id>`, `done  <id> in ...h`, `FAIL  <id> (n/2): <error>`, `WAIT  ...`, `LOST  ...`, `STALL ...`, `queue idle: ...`, `stopping this worker: ...` (section 5.1) |
 | `$WORK/logs/prefetch-<host>.log`, `report-<host>-<time>.txt` | model download log; reports |
 | `configs/main.json`, `h100.json`, `prereg.json` | settings, pinned model commits, the registration (holds the sha256 of both configs and the data) |
 
@@ -204,12 +203,7 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
      (a start can reset failure records). Never run `retry-failed` yourself: it clears every record, and repeated
      clearing is what kept two failing tasks rerunning for six days (12-09 to 12-15). If a task is STOPPED again
      after the start, stop and report.
-3. Leave to the queue: a first failure (retried on another node when one is live, else on another GPU of this node);
-   a dead node (its tasks are taken over after 15 min); a hung task (log line `STALL`: after 2 hours without progress
-   or a file written the worker restarts, the hang counts as one failure and the task continues from what it saved);
-   a bad GPU (after 3 different tasks failed in a row, or 2 hung, with none finished in between, its worker stops when
-   an error names the GPU or the GPU check fails; else it takes other kinds of task or parks; with no other worker
-   live it rests 5 times, 31 min in all, and then stops); log lines `WAIT` (under 30 GB free disk, or a model download) and `LOST`: not failures.
+3. Leave to the queue what section 5.1 lists.
 
 **Never, whatever the screen says:**
 - Delete, move, rename or edit anything under `$WORK`: task outputs, checkpoints, `.leases`, `.failures`, `.workers`,
@@ -227,6 +221,17 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
 
 **Stop and report** whenever a failure is not R1, R2 or R3: a STOPPED task before the human confirmed a fix, a worker
 log ending in `stopping this worker`, `no task found`, or anything this guide does not cover.
+
+### 5.1 What the queue handles by itself
+
+| What happens | What the queue does | Log line |
+|---|---|---|
+| a task fails once | the next try goes to another node when one is live, else to another GPU of this node; the second failure makes it STOPPED | `FAIL` |
+| a node dies | its tasks are taken over after 15 min | - |
+| a task hangs (2 hours without progress or a file written) | the worker restarts, the hang counts as one failure, the task continues from what it saved | `STALL` |
+| a GPU looks bad: 3 different tasks failed in a row on it, or 2 hung, and none finished in between | the error names the GPU, 2 tasks hung, or the GPU check fails: its worker stops. The check passes: it takes other kinds of task, or parks while other workers are live; as the last live worker it rests 5 times (31 min in all) and then stops | `stopping this worker`, `parked` |
+| under 30 GB free disk, or a model is being downloaded | it waits; not a failure | `WAIT` |
+| another worker took the task over | it drops the task; not a failure | `LOST` |
 
 ## 6. When status shows X, do Y
 
@@ -411,3 +416,20 @@ and record the repairs per row, never change the source text; (2) stop early wit
 rate clearly cannot meet its gate (see `grid.early_annotation_stop`); (3) keep real failure shapes seen on the cluster
 as test fixtures (`tests/test_planned.py::MESSY_ANSWERS`). Tests with hand-written well-formed answers alone are not
 enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only after the full run.
+
+## 10. Changing the code (not for the operator on a node; section 5 forbids edits there)
+
+| Part | Files in `src/sdrl/` | Tests in `tests/` |
+|---|---|---|
+| commands, `scripts/run.sh` | `cli.py` | `test_cli.py` |
+| queue, broken GPU, hangs, leases | `grid.py` (`_run_queue`, `next_task`, `Health`, `StallWatch`, `_rest`), `lease.py` (`left_to_others`) | `test_broken_gpu.py`, `test_fixes_2026*.py`, `test_queue_status.py` |
+| status screen | `status.py`, `status_box.py` | `test_status_box.py`, `test_status_compact.py` |
+| save and continue | `resume.py`, `train.py` | `test_resume.py` |
+| data, model downloads | `data.py`, `models.py` | `test_cli.py`, `test_local_models.py` |
+| analysis, manuscript values, short report | `analysis.py`, `paperdata.py`, `scripts/short_report.py` | `test_analysis.py`, `test_paperdata.py`, `test_short_report.py` |
+| follow-ups | `planned.py`, `v03.py` to `v08.py` | the test file of the same name |
+| v1.0 and its generator | `v10.py`, `nemotron.py` | `test_v10.py` |
+
+`configs/prereg.json` holds the sha256 of every registered file (`config_sha256`, the `files_sha256` blocks). After an
+allowed change to one of them record the change and update its hash there (`test_prereg.py`, `test_v10.py`).
+Tests run on the CPU with tiny models; they say nothing about results on H100.
