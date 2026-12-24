@@ -36,32 +36,34 @@ loss and mixed-reward fraction.
 <!-- code-structure:begin -->
 ## Code structure
 
+[**Data flow, change impact, tests and maintenance →**](./docs/code-atlas.md)
+
 ![sft-diffusion-rl · Code structure](./docs/code-structure.svg)
 
-[Full-size SVG](./docs/code-structure.svg) · [Source tree `26c3d0fecc`](https://github.com/33modeling/sft-diffusion-rl/tree/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26)
+[Full-size SVG](./docs/code-structure.svg) · [Source tree `2c46138f85`](https://github.com/33modeling/sft-diffusion-rl/tree/2c46138f8552cc42f3a23cfecd11fe7bd6184742)
 
 <details>
 <summary>Source paths and references</summary>
 
-- [`src/sdrl/cli.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py)
-  - [L38](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L38) imports → [`src/sdrl/grid.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/grid.py)
-  - [L71](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L71) imports → [`src/sdrl/data.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/data.py)
-  - [L83](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L83) imports → [`src/sdrl/analysis.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/analysis.py)
-- [`src/sdrl/train.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/train.py)
-  - [L45](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/train.py#L45) imports → [`src/sdrl/lora.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/lora.py)
-  - [L252](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/train.py#L252) imports → [`src/sdrl/diffusion.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/diffusion.py)
-  - [L272](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/train.py#L272) imports → [`src/sdrl/planned.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/planned.py)
-- [`src/sdrl/__main__.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/__main__.py)
-  - [L1](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/__main__.py#L1) imports → [`src/sdrl/cli.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py)
-- [`src/sdrl/cli.py:42`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L42) · [`main`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L42)
-  - [L96](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L96) calls → [`status_text`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L37)
-  - [L117](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L117) calls → [`visible_gpus`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L26)
-  - [L159](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L159) calls → [`say`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py#L148)
+- [`src/sdrl/cli.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py)
+  - [L38](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L38) imports → [`src/sdrl/grid.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/grid.py)
+  - [L71](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L71) imports → [`src/sdrl/data.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/data.py)
+  - [L83](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L83) imports → [`src/sdrl/analysis.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/analysis.py)
+- [`src/sdrl/train.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/train.py)
+  - [L45](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/train.py#L45) imports → [`src/sdrl/lora.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/lora.py)
+  - [L252](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/train.py#L252) imports → [`src/sdrl/diffusion.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/diffusion.py)
+  - [L272](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/train.py#L272) imports → [`src/sdrl/planned.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/planned.py)
+- [`src/sdrl/__main__.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/__main__.py)
+  - [L1](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/__main__.py#L1) imports → [`src/sdrl/cli.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py)
+- [`src/sdrl/cli.py:42`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L42) · [`main`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L42)
+  - [L96](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L96) calls → [`status_text`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L37)
+  - [L117](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L117) calls → [`visible_gpus`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L26)
+  - [L159](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L159) calls → [`say`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py#L148)
 
 Related tests
 
-- [`tests/test_gem.py:7`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/tests/test_gem.py#L7) → [`src/sdrl/train.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/train.py)
-- [`tests/test_cli.py:14`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/tests/test_cli.py#L14) → [`src/sdrl/cli.py`](https://github.com/33modeling/sft-diffusion-rl/blob/26c3d0fecc8d1db1ff4e53ef33da08c3d1ca0d26/src/sdrl/cli.py)
+- [`tests/test_gem.py:7`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/tests/test_gem.py#L7) → [`src/sdrl/train.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/train.py)
+- [`tests/test_cli.py:14`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/tests/test_cli.py#L14) → [`src/sdrl/cli.py`](https://github.com/33modeling/sft-diffusion-rl/blob/2c46138f8552cc42f3a23cfecd11fe7bd6184742/src/sdrl/cli.py)
 
 [AGENTS.md](./AGENTS.md)
 
