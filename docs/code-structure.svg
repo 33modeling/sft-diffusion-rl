@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 862" width="940" height="862" role="img" aria-labelledby="title description">
+<title id="title">sft-diffusion-rl · Code structure</title>
+<desc id="description">src/sdrl/cli.py · src/sdrl/train.py · src/sdrl/__main__.py · main</desc>
+<rect width="940" height="862" rx="12" fill="#f5f8fa"/>
+<path d="M24 69H916" stroke="#b8cbd4"/>
+<text x="25" y="42" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="23" font-weight="700" text-anchor="start" fill="#0f2e41">sft-diffusion-rl</text>
+<text x="915" y="41" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="16" font-weight="500" text-anchor="end" fill="#3c5869">Git  /  26c3d0fecc</text>
+<rect x="24" y="150" width="342" height="56" rx="7" fill="#152f45" stroke="#152f45"/>
+<text x="38" y="173" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#ffffff">cli.py</text>
+<text x="38" y="195" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#c4e2ea">src/sdrl/</text>
+<text x="354" y="174" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#b0eadf">PY</text>
+<path d="M366 178 H397 M397 112 V244" stroke="#386581" stroke-width="2" fill="none"/>
+<circle cx="397" cy="178" r="3.5" fill="#386581"/>
+<path d="M397 112H516" stroke="#386581" stroke-width="1.8"/><path d="M514 107l10 5-10 5Z" fill="#386581"/>
+<text x="457" y="103" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#386581">imports</text>
+<rect x="526" y="84" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="107" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">grid.py</text>
+<text x="540" y="129" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/</text>
+<text x="904" y="108" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">PY</text>
+<path d="M397 178H516" stroke="#386581" stroke-width="1.8"/><path d="M514 173l10 5-10 5Z" fill="#386581"/>
+<text x="457" y="169" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#386581">imports</text>
+<rect x="526" y="150" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="173" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">data.py</text>
+<text x="540" y="195" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/</text>
+<text x="904" y="174" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">PY</text>
+<path d="M397 244H516" stroke="#386581" stroke-width="1.8"/><path d="M514 239l10 5-10 5Z" fill="#386581"/>
+<text x="457" y="235" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#386581">imports</text>
+<rect x="526" y="216" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="239" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">analysis.py</text>
+<text x="540" y="261" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/</text>
+<text x="904" y="240" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">PY</text>
+<path d="M24 286H916" stroke="#cedae0" stroke-dasharray="3 5"/>
+<rect x="24" y="366" width="342" height="56" rx="7" fill="#152f45" stroke="#152f45"/>
+<text x="38" y="389" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#ffffff">train.py</text>
+<text x="38" y="411" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#c4e2ea">src/sdrl/</text>
+<text x="354" y="390" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#b0eadf">PY</text>
+<path d="M366 394 H397 M397 328 V460" stroke="#386581" stroke-width="2" fill="none"/>
+<circle cx="397" cy="394" r="3.5" fill="#386581"/>
+<path d="M397 328H516" stroke="#386581" stroke-width="1.8"/><path d="M514 323l10 5-10 5Z" fill="#386581"/>
+<text x="457" y="319" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#386581">imports</text>
+<rect x="526" y="300" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="323" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">lora.py</text>
+<text x="540" y="345" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/</text>
+<text x="904" y="324" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">PY</text>
+<path d="M397 394H516" stroke="#386581" stroke-width="1.8"/><path d="M514 389l10 5-10 5Z" fill="#386581"/>
+<text x="457" y="385" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#386581">imports</text>
+<rect x="526" y="366" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="389" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">diffusion.py</text>
+<text x="540" y="411" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/</text>
+<text x="904" y="390" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">PY</text>
+<path d="M397 460H516" stroke="#386581" stroke-width="1.8"/><path d="M514 455l10 5-10 5Z" fill="#386581"/>
+<text x="457" y="451" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#386581">imports</text>
+<rect x="526" y="432" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="455" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">planned.py</text>
+<text x="540" y="477" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/</text>
+<text x="904" y="456" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">PY</text>
+<path d="M24 502H916" stroke="#cedae0" stroke-dasharray="3 5"/>
+<rect x="24" y="522" width="342" height="56" rx="7" fill="#152f45" stroke="#152f45"/>
+<text x="38" y="545" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#ffffff">__main__.py</text>
+<text x="38" y="567" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#c4e2ea">src/sdrl/</text>
+<text x="354" y="546" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#b0eadf">PY</text>
+<path d="M366 550 H397 M397 550 V550" stroke="#386581" stroke-width="2" fill="none"/>
+<path d="M397 550H516" stroke="#386581" stroke-width="1.8"/><path d="M514 545l10 5-10 5Z" fill="#386581"/>
+<text x="457" y="541" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#386581">imports</text>
+<rect x="526" y="522" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="545" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">cli.py</text>
+<text x="540" y="567" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/</text>
+<text x="904" y="546" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">PY</text>
+<path d="M24 598H916" stroke="#cedae0" stroke-dasharray="3 5"/>
+<rect x="24" y="678" width="342" height="56" rx="7" fill="#0d5357" stroke="#0d5357"/>
+<text x="38" y="701" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#ffffff">main()</text>
+<text x="38" y="723" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#c4e2ea">src/sdrl/cli.py</text>
+<text x="354" y="702" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#b0eadf">FN</text>
+<path d="M366 706 H397 M397 640 V772" stroke="#0b7774" stroke-width="2" fill="none"/>
+<circle cx="397" cy="706" r="3.5" fill="#0b7774"/>
+<path d="M397 640H516" stroke="#0b7774" stroke-width="1.8"/><path d="M514 635l10 5-10 5Z" fill="#0b7774"/>
+<text x="457" y="631" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#0b7774">calls</text>
+<rect x="526" y="612" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="635" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">status_text()</text>
+<text x="540" y="657" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/cli.py</text>
+<text x="904" y="636" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">FN</text>
+<path d="M397 706H516" stroke="#0b7774" stroke-width="1.8"/><path d="M514 701l10 5-10 5Z" fill="#0b7774"/>
+<text x="457" y="697" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#0b7774">calls</text>
+<rect x="526" y="678" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="701" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">visible_gpus()</text>
+<text x="540" y="723" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/cli.py</text>
+<text x="904" y="702" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">FN</text>
+<path d="M397 772H516" stroke="#0b7774" stroke-width="1.8"/><path d="M514 767l10 5-10 5Z" fill="#0b7774"/>
+<text x="457" y="763" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#0b7774">calls</text>
+<rect x="526" y="744" width="390" height="56" rx="7" fill="#ffffff" stroke="#adbfcc"/>
+<text x="540" y="767" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="17" font-weight="700" text-anchor="start" fill="#14364a">say()</text>
+<text x="540" y="789" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="14" font-weight="500" text-anchor="start" fill="#466274">src/sdrl/cli.py</text>
+<text x="904" y="768" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="13" font-weight="700" text-anchor="end" fill="#12625c">FN</text>
+<path d="M24 814H916" stroke="#b8cbd4"/>
+<text x="24" y="843" font-family="DejaVu Sans,Noto Sans CJK KR,sans-serif" font-size="15" font-weight="500" text-anchor="start" fill="#3e5968">Selected paths  ·  Each arrow names the relationship it shows.</text>
+<text x="915" y="843" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="15" font-weight="500" text-anchor="end" fill="#3e5968">33modeling</text>
+</svg>
