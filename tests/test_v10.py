@@ -124,12 +124,19 @@ def test_early_stop_counts_the_format_not_the_answer():
     rows = [{"text": t, "finished": f} for t, f in MESSY]
     assert [shape(r, "gsm8k") for r in rows] == ["empty", "empty", "no end token", "no answer marker", "no end token",
                                                  "no answer marker", "no end token", None, None]
-    assert early_stop(rows, "gsm8k", 0.3, 100) is None                          # too few rows to judge
-    bad = [r for r in rows if shape(r, "gsm8k")] * 15
-    message = early_stop(bad + rows[-2:] * 2, "gsm8k", 0.3, 100)
-    assert "4 of the first 109" in message and "no end token 45" in message and "partial.jsonl" in message
-    assert early_stop(rows[-2:] * 60, "gsm8k", 0.3, 100) is None                # wrong answers are well-formed
-    assert early_stop((bad + rows[-2:] * 30)[:140], "gsm8k", 0.3, 100) is None  # 33%: the bound is above the minimum
+    good, bad = rows[-1], rows[2]
+
+    def sample(shares, n=16):          # one problem per entry: that many well-formed samples of n
+        return [{**(good if j < k else bad), "pid": i} for i, k in enumerate(shares) for j in range(n)]
+    stop = lambda r, **k: early_stop(r, "gsm8k", 0.3, 100, 16, **k)   # noqa: E731
+    assert stop(sample([0] * 5)) is None and stop(sample([0] * 15)) is None    # too few rows, too few problems
+    message = stop(sample([0] * 15 + [4]))
+    assert "4 of the first 256 samples (16 problems)" in message and "no end token 252" in message
+    assert "partial.jsonl" in message
+    assert stop(sample([16] * 16)) is None
+    assert stop(sample([0] * 12 + [16] * 4)) is None        # 25% of 16 problems: 256 rows are not 256 observations
+    assert stop(sample([0] * 15 + [1]), broken_only=True) is None
+    assert "output is broken" in stop(sample([0] * 16), broken_only=True)
 
 
 def test_rules(tiny):
@@ -554,7 +561,7 @@ def test_killed_generation_shard_continues_with_the_same_rows(tiny, tmp_path, ca
 def test_unusable_pilot_setting_stops_early_and_reference_setting_fails(tiny, tmp_path):
     from sdrl import v10
     from sdrl.grid import build_queue, execute
-    ctx = world_ctx(tiny, tmp_path, "adds", {"early_stop": {"min_wellformed": 0.9, "min_rows": 4},
+    ctx = world_ctx(tiny, tmp_path, "adds", {"early_stop": {"min_wellformed": 0.9, "min_rows": 4, "min_problems": 1},
                                              "pilot": {"shard_problems": 4}})
     run_v10(ctx, only=lambda t: t["kind"] in ("data", "v10_check"))
     rt = make_runtime(tiny["tokenizer"], "adds")
@@ -568,9 +575,117 @@ def test_unusable_pilot_setting_stops_early_and_reference_setting_fails(tiny, tm
     assert done["samples"] == 4 and done["verified"] == 0
     assert v10.pilot_rows(ctx, "d-t1-b8-th0.7")[1] == [done["stopped_early"]]
     reference = next(t for t in q if t["id"] == "v10/pilot/gen/a1-t1/shard00")
-    with pytest.raises(v10.EarlyStop, match="below the minimum 90%"):
+    with pytest.raises(v10.EarlyStop, match="output is broken"):
         execute(ctx, reference)                                                       # the task fails with the reasons
     assert (ctx.runs / "sdrl/v10/pilot/gen/a1-t1/shard00/partial.jsonl").exists()     # the texts are kept
+
+
+def hard_first(tiny, world="adds"):
+    """A generator that never finishes on the first problem it is asked and is normal on the others."""
+    rt = make_runtime(tiny["tokenizer"], world)
+    real, seen = rt._call, []
+
+    def call(mode, prompt, seeds, max_new, **k):
+        outs = real(mode, prompt, seeds, max_new, **k)
+        if not seen:
+            seen.append(list(prompt))
+        return [{**o, "finished": False} for o in outs] if list(prompt) == seen[0] else outs
+    rt._call = call
+    return rt
+
+
+def old_early_stop(rows, task, min_share, min_rows, min_problems, broken_only=False):
+    """Rule 1 (until 2026-12-25)."""
+    from sdrl.grid import wilson_upper
+    from sdrl.v10 import shapes
+    ok, _ = shapes(rows, task)
+    return "stopped early: rule 1" if len(rows) >= min_rows and wilson_upper(ok, len(rows)) < min_share else None
+
+
+def test_low_share_of_a_reference_or_pool_shard_stops_nothing(adds, tiny, tmp_path, monkeypatch):
+    """2026-12-25: a shard whose first problems had no finished answer failed at the same rows on every try."""
+    import shutil
+    from sdrl import v10
+    from sdrl.grid import Context, build_queue, execute
+    from sdrl.judge import FakeJudge
+    done_ctx, _ = adds
+    stop = {"min_wellformed": 0.9, "min_rows": 4, "min_problems": 1}
+    for tid in ("v10/pilot/gen/a1-t1/shard00", "v10/gen/A1/shard000", "v10/gen/D/shard000"):
+        root = tmp_path / tid.replace("/", "-")
+        shutil.copytree(done_ctx.runs / "sdrl", root / "sdrl")
+        cfg = {**done_ctx.cfg, "paths": {**done_ctx.cfg["paths"], "runs": str(root)}}
+        cfg["v10"] = {**cfg["v10"], "early_stop": stop,
+                      "generator": {**cfg["v10"]["generator"], "save_problems": {"ar": 1, "diffusion": 1}}}
+        ctx = Context(cfg, root=done_ctx.root)
+        ctx.judge_factory = FakeJudge
+        task = next(t for t in build_queue(ctx) if t["id"] == tid)
+        shutil.rmtree(root / "sdrl" / tid)
+        rt = hard_first(tiny)
+        ctx.nemotron_factory = lambda rt=rt: rt
+        if "pilot" in tid:                      # one well-formed answer is enough for "not broken"
+            ctx.cfg["v10"]["early_stop"] = {**stop, "min_problems": 2}
+        with monkeypatch.context() as m:        # the old rule: fails, and fails again from the saved rows
+            m.setattr(v10, "early_stop", lambda *a, **k: old_early_stop(*a, **k))
+            m.setitem(ctx.cfg["v10"], "early_stop", stop)
+            real = v10.sample_shard
+            m.setattr(v10, "sample_shard", lambda *a, **k: real(*a, **{**k, "strict": True}))
+            for _ in range(2):
+                with pytest.raises(v10.EarlyStop):
+                    execute(ctx, task)
+        res = execute(ctx, task)                # the new rule continues from the saved rows to the end
+        assert "stopped_early" not in res and res["samples"] == task["params"]["problems"] * 4
+        assert 0 < res["wellformed"] < res["samples"] and res["not_wellformed"]["no end token"] >= 4
+
+
+def test_shards_cut_by_the_first_rule_are_continued(tiny, tmp_path, monkeypatch):
+    from sdrl import v10
+    from sdrl.grid import Context, build_queue, execute
+    from sdrl.judge import FakeJudge
+    from sdrl.measure import read_rows
+    from sdrl.util import read_json, write_json
+    ctx = world_ctx(tiny, tmp_path, "adds", {"early_stop": {"min_wellformed": 0.9, "min_rows": 4, "min_problems": 1},
+                                             "generator": {"save_problems": {"ar": 1, "diffusion": 1}}})
+    run_v10(ctx, only=lambda t: t["kind"] in ("data", "v10_check"))
+    base = ctx.runs / "sdrl" / "v10" / "pilot"
+    ids = [f"v10/pilot/gen/{k}/shard00" for k in ("a1-t0.6", "d-t1-b8-th0.7")]
+    q = {t["id"]: t for t in build_queue(ctx)}
+    with monkeypatch.context() as m:
+        m.setattr(v10, "early_stop", lambda *a, **k: old_early_stop(*a, **k))
+        for tid in ids:
+            rt = hard_first(tiny)
+            ctx.nemotron_factory = lambda rt=rt: rt
+            ctx._runtime.clear()
+            assert execute(ctx, q[tid])["stopped_early"]
+    for tid in ids:                              # as the old code wrote it
+        f = ctx.runs / "sdrl" / tid / "COMPLETE.json"
+        write_json(f, {k: v for k, v in read_json(f).items() if k not in ("stop_rule", "wellformed", "not_wellformed")})
+    old = {tid: read_rows(ctx.runs / "sdrl" / tid / "samples.jsonl.gz") for tid in ids}
+    judge = base / "judge" / "a1-t0.6"
+    judge.mkdir(parents=True)
+    write_json(judge / "COMPLETE.json", {"key": "a1-t0.6", "approaches": 9.0})      # judged on the cut stream
+
+    ctx.cfg["v10"]["early_stop"] = {"min_wellformed": 0.3, "min_rows": 8, "min_problems": 2}
+
+    def fresh():
+        c = Context(ctx.cfg, root=ctx.root)
+        c.judge_factory = FakeJudge
+        c.nemotron_factory = lambda: make_runtime(tiny["tokenizer"], "adds")
+        return c
+    new = fresh()
+    assert not any(new.done(q[t]) for t in ids) and new.complete(ids[0]) is None
+    assert not new.done(q["v10/pilot/judge/a1-t0.6"])
+    ran = run_v10(new, until=lambda t: t["id"].startswith("v10/pilot/gen/d-test"))
+    assert set(ids) <= set(ran) and "v10/pilot/judge/a1-t0.6" in ran and len(ran) == len(set(ran))
+    for tid in ids:
+        rec = new.complete(tid)
+        rows = read_rows(ctx.runs / "sdrl" / tid / "samples.jsonl.gz")
+        assert rec["samples"] == 8 and rec["continued_after_stop"] and "stopped_early" not in rec
+        assert [r for r in rows if r["pid"] == old[tid][0]["pid"]] == old[tid]                 # the saved rows are kept
+    assert new.complete("v10/pilot/judge/a1-t0.6")["stop_rule"] == v10.STOP_RULE
+    assert new.complete("v10/pilot/choose")["stats"]["a1-t0.6"]["unusable"] is None
+    f = ctx.runs / "sdrl" / ids[1] / "COMPLETE.json"                 # after the choice nothing is opened again
+    write_json(f, {"stopped_early": "x"})
+    assert fresh().done(q[ids[1]])
 
 
 def test_killed_grpo_run_continues_from_its_checkpoint(adds, tiny, tmp_path):
@@ -618,7 +733,7 @@ def test_temperature_whose_a2_stream_stopped_early_is_not_chosen(tiny, tmp_path)
     """A2 is the baseline of H1 and H2 at the chosen temperature: with fewer A2 samples the comparison would lean
     to the diffusion mode, so such a temperature is unusable for A."""
     from sdrl.grid import build_queue, execute
-    ctx = world_ctx(tiny, tmp_path, "adds", {"early_stop": {"min_wellformed": 0.9, "min_rows": 4},
+    ctx = world_ctx(tiny, tmp_path, "adds", {"early_stop": {"min_wellformed": 0.9, "min_rows": 4, "min_problems": 1},
                                              "pilot": {"shard_problems": 4}})
     run_v10(ctx, only=lambda t: t["kind"] in ("data", "v10_check"))
     bad = make_runtime(tiny["tokenizer"], "adds")
@@ -630,7 +745,7 @@ def test_temperature_whose_a2_stream_stopped_early_is_not_chosen(tiny, tmp_path)
             assert "stopped early" in execute(ctx, t)["stopped_early"]
     ctx.nemotron_factory = lambda: make_runtime(tiny["tokenizer"], "adds")
     ctx._runtime.clear()
-    ctx.cfg["v10"]["early_stop"] = {"min_wellformed": 0.3, "min_rows": 8}             # the other streams: as registered
+    ctx.cfg["v10"]["early_stop"] = {"min_wellformed": 0.3, "min_rows": 8, "min_problems": 2}   # the other streams: as registered
     run_v10(ctx, until=lambda t: t["id"].startswith("v10/pilot/gen/d-test"))
     c = ctx.complete("v10/pilot/choose")
     assert c["stats"]["a1-t0.6"]["unusable"].startswith("the A2 stream of this temperature stopped early")

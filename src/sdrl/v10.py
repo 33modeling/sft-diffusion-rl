@@ -43,10 +43,15 @@ Rules that are not in the design text, fixed here before any run:
     paired t over the problems under the first judge. Supported only when the second judge's mean difference is
     positive too. When a judge's pair agreement is below the minimum, groups are equation sets and this is said.
   - Holm over {H1, H2}; the gate passes when one of them is supported.
-  - a shard whose share of well-formed samples (finished, with the answer marker) cannot reach the minimum stops
-    early: reference settings and the pool generation stop the task with the reasons; a searched pilot setting is
-    recorded as unusable and its remaining samples are not drawn. An A temperature is unusable when either of its
-    two streams (A1, A2) stopped early: A2 is the baseline of H1 and H2 at the chosen temperature.
+  - early stop (rule 2, 2026-12-25): a searched pilot setting whose share of well-formed samples (finished, with the
+    answer marker) cannot reach the minimum is recorded as unusable and its remaining samples are not drawn. The unit
+    is the problem (16 samples of one problem are not 16 observations; rule 1 counted them so and judged after 7
+    problems). An A temperature is unusable when either of its two streams (A1, A2) stopped early: A2 is the baseline
+    of H1 and H2 at the chosen temperature. Reference settings and the pool generation never stop for a low share:
+    they draw every sample and record the share (under rule 1 one shard with hard problems first failed its task at
+    the same rows on every try, and everything after it waited). A reference shard fails only when not one sample of
+    min_problems problems is well-formed: the generator is broken. Shards that rule 1 stopped are continued from their
+    saved rows as long as the choice (d-test: the decision) that reads them is not made (`reopened`).
   - added solutions: the first two distinct verified solutions of a source in sample order; a text already taken is
     passed over. DD: the first four D solutions, cycled when D has fewer. HI / LO: two A1 and two D candidates (the
     first `candidates` of each) that cover the most / the fewest groups, ties by sample order.
@@ -67,8 +72,11 @@ TITLE = ("\n== sft-diffusion-v1.0: one set of weights in AR mode and in diffusio
          "(docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md; registered 2026-12-22)")
 
 
+STOP_RULE = 2      # rules in the module docstring; written into every generation shard
+
+
 class EarlyStop(RuntimeError):
-    """A generation shard whose well-formed share cannot reach the registered minimum; the message has the reasons."""
+    """A generation shard that is not sampled further; the message has the reasons."""
 
 
 def vcfg(cfg):
@@ -493,23 +501,67 @@ def shape(row, task):
     return None
 
 
-def early_stop(rows, task, min_share, min_rows):
-    """Message when the well-formed share of the rows so far cannot reach min_share (upper 95% Wilson bound below
-    it, at least min_rows rows), else None."""
-    from .grid import wilson_upper
-    n = len(rows)
+def shapes(rows, task):
+    """(number of well-formed rows, {reason: rows that are not}, most frequent first)."""
     bad = {}
     for r in rows:
         why = shape(r, task)
         if why:
             bad[why] = bad.get(why, 0) + 1
-    ok = n - sum(bad.values())
-    if n < min_rows or wilson_upper(ok, n) >= min_share:
+    return len(rows) - sum(bad.values()), dict(sorted(bad.items(), key=lambda kv: -kv[1]))
+
+
+def early_stop(rows, task, min_share, min_rows, min_problems, broken_only=False):
+    """Message when the rows so far (at least min_rows rows of min_problems problems) show that sampling on is
+    useless, else None: the upper 95% Wilson bound of the well-formed share is below min_share, counted over problems
+    (the mean of the shares per problem, n = problems). broken_only: only when no row at all is well-formed."""
+    from .grid import wilson_upper
+    n = len(rows)
+    by = {}
+    for r in rows:
+        by.setdefault(r["pid"], []).append(shape(r, task) is None)
+    k = len(by)
+    if n < min_rows or k < min_problems:
         return None
-    top = ", ".join(f"{k} {v}" for k, v in sorted(bad.items(), key=lambda kv: -kv[1]))
-    return (f"stopped early: {ok} of the first {n} samples are well-formed ({100 * ok / n:.1f}%, upper 95% bound "
-            f"{100 * wilson_upper(ok, n):.1f}%), below the minimum {100 * min_share:.0f}%; not well-formed: {top}. The "
-            "texts are in partial.jsonl of this task")
+    ok, bad = shapes(rows, task)
+    bound = wilson_upper(sum(sum(v) / len(v) for v in by.values()), k)
+    if ok if broken_only else bound >= min_share:
+        return None
+    top = ", ".join(f"{x} {v}" for x, v in bad.items())
+    limit = ("the generator's output is broken" if broken_only else
+             f"upper 95% bound over problems {100 * bound:.1f}%, below the minimum {100 * min_share:.0f}%")
+    return (f"stopped early: {ok} of the first {n} samples ({k} problems) are well-formed ({100 * ok / n:.1f}%), "
+            f"{limit}; not well-formed: {top}. The texts are in partial.jsonl of this task")
+
+
+def reopened(ctx, id):
+    """A finished pilot task that rule 1 cut short and that is made again: a generation shard stopped by rule 1, or a
+    judge task that read such a shard before it was continued. Nothing is reopened once the task that reads the rows
+    (v10/pilot/choose; d-test: v10/pilot/decide) is finished."""
+    parts = str(id).split("/")
+    if parts[:2] != ["v10", "pilot"] or len(parts) < 4 or parts[2] not in ("gen", "judge"):
+        return False
+    from .grid import PAIR
+    from .util import read_json
+    base = ctx.runs / PAIR / "v10" / "pilot"
+    key = "d-test" if parts[3] in ("d-test", "h2") else parts[3]
+    if (base / ("decide" if key == "d-test" else "choose") / "COMPLETE.json").exists():
+        return False
+
+    def record(path):
+        try:
+            return read_json(path) or {}
+        except (OSError, ValueError):
+            return {}
+
+    def cut(rec):
+        return bool(rec.get("stopped_early")) and rec.get("stop_rule") != STOP_RULE
+    mine = record(ctx.runs / PAIR / id / "COMPLETE.json")
+    if parts[2] == "gen":
+        return cut(mine)
+    shards = [record(p) for p in sorted((base / "gen" / key).glob("shard*/COMPLETE.json"))]
+    return any(cut(r) for r in shards) or (mine.get("stop_rule") != STOP_RULE
+                                           and any(r.get("continued_after_stop") for r in shards))
 
 
 def read_partial(path):
@@ -540,8 +592,10 @@ def call_stats(path):
 
 
 def sample_shard(ctx, out, s, problems, *, seed_name, n, gen_seed, strict, earlier=None):
-    """n samples per problem under setting s -> (rows, engine name, seconds, stored settings, stop message)."""
-    from .measure import generate_shard
+    """n samples per problem under setting s -> (rows, engine name, seconds, stored settings, stop message). strict:
+    True = a reference setting (fails only on broken output), None = the pool (never stops), False = a searched
+    setting (stops when it is unusable)."""
+    from .measure import generate_shard, read_rows
     from .resume import append
     cfg = ctx.cfg
     C = vcfg(cfg)
@@ -567,11 +621,15 @@ def sample_shard(ctx, out, s, problems, *, seed_name, n, gen_seed, strict, earli
             append(calls, rt.calls)
             rt.calls = []
         ctx.report(**info)
-        message = early_stop(read_partial(partial), tn, float(gate["min_wellformed"]), int(gate["min_rows"]))
+        message = None if strict is None else early_stop(
+            read_partial(partial), tn, float(gate["min_wellformed"]), int(gate["min_rows"]), int(gate["min_problems"]),
+            broken_only=strict)
         if message:
             raise EarlyStop(message)
     sampler = rt if earlier is None else Shown(rt, earlier)
     stop = None
+    if not partial.exists() and (out / "samples.jsonl.gz").exists():     # a shard cut by rule 1: its rows are kept
+        append(partial, list(read_rows(out / "samples.jsonl.gz")))
     saved = len(read_partial(partial))
     if saved:   # the line a monitor looks for after a restart (AGENTS.md 8.3)
         print(f"sampling continues: {saved} of {len(problems) * n} responses were saved before the restart", flush=True)
@@ -595,9 +653,15 @@ def sample_shard(ctx, out, s, problems, *, seed_name, n, gen_seed, strict, earli
 
 def shard_done(ctx, out, rows, name, seconds, settings, stop, **extra):
     from .grid import shard_result
+    from .util import read_json
+    old = read_json(out / "COMPLETE.json") if (out / "COMPLETE.json").exists() else {}
     res = shard_result(rows, name, seconds, settings, int(vcfg(ctx.cfg)["generator"]["max_new"]), out, **extra)
     if name == "nemotron":
         res["decode"] = call_stats(out / "calls.jsonl")
+    ok, bad = shapes(rows, vcfg(ctx.cfg)["task"])
+    res.update(wellformed=ok, not_wellformed=bad, stop_rule=STOP_RULE)
+    if old.get("stopped_early") or old.get("continued_after_stop"):
+        res["continued_after_stop"] = old.get("continued_after_stop") or old["stopped_early"]
     if stop:
         res["stopped_early"] = stop
     return res
@@ -657,7 +721,7 @@ def run_generate(ctx, t, out):
         earlier = {pid: [v[j] for j in sorted(v)] for pid, v in earlier.items()}
     rows, name, seconds, settings, stop = sample_shard(ctx, out, s, problems, seed_name=f"v10:{src}",
                                                       n=int(C["generation"]["samples"]), gen_seed=p["gen_seed"],
-                                                      strict=True, earlier=earlier)
+                                                      strict=None, earlier=earlier)
     if src == "AP":
         settings = {**settings, "prompt": "different from the first A1 samples", "window": int(C["generation"]["ap_window"])}
     return shard_done(ctx, out, rows, name, seconds, settings, stop, source=src, setting=s["key"],
@@ -822,7 +886,7 @@ def run_pilot_judge(ctx, t, out):
     cache = Cache(out / "judgments.jsonl")
     c = cluster_problems(inputs, judge, model=model, cache=cache, report=ctx.report)
     write_json(out / "clusters.json", {"pilot": c})
-    return {"judge": model, "prompt_version": PROMPT_VERSION, "key": p["key"],
+    return {"judge": model, "prompt_version": PROMPT_VERSION, "key": p["key"], "stop_rule": STOP_RULE,
             **approach_count(c, cfg["judge"]["min_correct"]), "judged_pairs": len(cache.data)}
 
 
@@ -864,7 +928,8 @@ def run_h2_judge(ctx, t, out):
             per[pid] = {"groups": len(g), "d_new": new_groups(g, sides, 1), "a2_new": new_groups(g, sides, 2),
                         "x_new": new_groups(g, sides, 3), "solutions": [sides.count(s) for s in range(4)]}
     write_json(out / "h2.json", per)
-    return {"judge": model, "prompt_version": PROMPT_VERSION, "problems": len(per), "judged_pairs": pairs,
+    return {"judge": model, "prompt_version": PROMPT_VERSION, "stop_rule": STOP_RULE, "problems": len(per),
+            "judged_pairs": pairs,
             **{k: mean([v[k] for v in per.values()]) for k in ("d_new", "a2_new", "x_new")}}
 
 
@@ -886,7 +951,9 @@ def run_choose(ctx, t, out):
         cand = candidates(ctx, rows)
         solved_by[s["key"]] = solved(rows)
         j = ctx.complete(f"v10/pilot/judge/{s['key']}") if s["source"] == "a1" else None
-        stats[s["key"]] = {"source": s["source"], "samples": len(rows), "accuracy": accuracy(rows, ids),
+        ok, bad = shapes(rows, vcfg(cfg)["task"])
+        stats[s["key"]] = {"source": s["source"], "samples": len(rows), "wellformed": ok / len(rows) if rows else None,
+                           "not_wellformed": bad, "accuracy": accuracy(rows, ids),
                            "verified": mean([r["verified"] for r in rows]), "solved": len(solved_by[s["key"]]),
                            "approaches": (j or {}).get("approaches"),
                            "equation_sets": mean([distinct_equation_sets(v) for v in cand.values() if len(v) >= need]),
@@ -1543,6 +1610,9 @@ def text(r):
         lines.append(f"    {key:<20} accuracy {fmt(100 * v['accuracy']) if v['accuracy'] is not None else '-':>6}  solved "
                      f"{v['solved']:>4}  approaches {fmt(v.get('approaches')):>5}  equation sets "
                      f"{fmt(v.get('equation_sets')):>5}  only D {v.get('only_d', '-')}"
+                     + (f"  well-formed {100 * v['wellformed']:.1f}%" if v.get("wellformed") is not None else "")
+                     + (" (" + ", ".join(f"{k} {n}" for k, n in v["not_wellformed"].items()) + ")"
+                        if v.get("not_wellformed") else "")
                      + (f"  UNUSABLE: {v['unusable'][:90]}" if v.get("unusable") else ""))
     d = r.get("decision")
     if d is None:

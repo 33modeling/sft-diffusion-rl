@@ -37,7 +37,7 @@
  "v10": {"enabled": false, "task": "gsm8k", "alpha": 0.3,
          "generator": {"model": "tiny-nemotron", "max_new": 64, "ar_rows": 4, "save_problems": {"ar": 2, "diffusion": 1}},
          "x": {"model": "tiny-x", "batch": 8}, "judge2": {"model": "tiny-judge2"},
-         "early_stop": {"min_wellformed": 0.3, "min_rows": 8},
+         "early_stop": {"min_wellformed": 0.3, "min_rows": 8, "min_problems": 2},
          "pilot": {"problems": 8, "samples": 4, "shard_problems": 2, "exclude_main_pilot": false,
                    "ar_temperature": [0.6, 1.0], "d_temperature": [1.0], "block_length": [8], "threshold": [0.9, 0.7],
                    "judge_samples": 4},

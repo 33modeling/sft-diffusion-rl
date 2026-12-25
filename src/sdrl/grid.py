@@ -171,6 +171,10 @@ class Context:
                         return False
                 except (OSError, ValueError):
                     return False
+            if t["id"].startswith("v10/pilot/"):     # cut short by the first early-stop rule of v1.0: continued
+                from .v10 import reopened
+                if reopened(self, t["id"]):
+                    return False
             cache.add(key)
             return True
         return False
@@ -185,6 +189,10 @@ class Context:
         record = read_json(path)
         if stale_annotation(id, record):      # same rule as done(): an older annotate shard is not a finished dep
             return None
+        if str(id).startswith("v10/pilot/"):
+            from .v10 import reopened
+            if reopened(self, id):
+                return None
         cache[id] = record
         return cache[id]
 

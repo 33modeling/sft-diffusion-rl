@@ -17,7 +17,7 @@
   "x": {"model": "Qwen/Qwen3-8B", "temperature": 1.0, "top_p": 1.0, "batch": 64},
   "judge2": {"model": "microsoft/phi-4"},
   "calibration": {"min_pair_agreement": 0.8},
-  "early_stop": {"min_wellformed": 0.3, "min_rows": 100},
+  "early_stop": {"min_wellformed": 0.3, "min_rows": 100, "min_problems": 16},
   "pilot": {
    "problems": 200, "samples": 16, "seed": 20261222, "split_seed": 20261222, "shard_problems": 25,
    "exclude_main_pilot": true,

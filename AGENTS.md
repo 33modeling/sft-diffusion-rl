@@ -56,8 +56,10 @@ v0.4, v0.3, v0.5, v0.7, v0.8, v1.0):
   then after the gate (`runs/sdrl/v10/decision.json`) generation, selection and 96 + 15 experiments of 600 GRPO
   updates. Two screen lines need a report and no action: `v1.0 blocked: ...` (the generator cannot be used;
   `runs/sdrl/v10/blocked.json` holds the reason; the v1.0 tasks left the queue) and `v1.0 gate not passed ...`
-  (registered negative outcome; only conditions AA, AX, AP, R run). A task that fails with `EarlyStop` wrote
-  malformed generator output: report its message and the task's `partial.jsonl` path.
+  (registered negative outcome; only conditions AA, AX, AP, R run). A low share of finished answers stops no
+  reference or pool task (since 2026-12-25; the shares are in the report's pilot lines). A task that still fails with
+  `EarlyStop` had not one well-formed answer in 16 problems, so the generator is broken: report its message and the
+  task's `partial.jsonl` path. Shards that the older rule cut are continued from their saved rows by `run.sh`.
 - Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
   Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
   evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
