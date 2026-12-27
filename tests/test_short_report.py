@@ -42,3 +42,16 @@ def test_a_small_report_is_kept_whole(tmp_path):
     subprocess.run([sys.executable, str(SCRIPT), str(full)], check=True, capture_output=True)
     text = (tmp_path / "r-short.txt").read_text()
     assert "row 1.0" in text and "lines of this part only" not in text
+
+
+def test_many_parts_stay_below_the_limit(tmp_path):
+    lines = ["== report x"]
+    for i in range(160):
+        lines += ["", f"== part {i} " + "n" * 60, "=" * 100, *[f"  row {j} of part {i} 12.34 56.78" for j in range(60)]]
+        lines += [f"===== FILE paper/{i}{'x' * 30}.json bytes=1 =====", "{}"]
+    full = tmp_path / "r.txt"
+    full.write_text("\n".join(lines) + "\n")
+    subprocess.run([sys.executable, str(SCRIPT), str(full)], check=True, capture_output=True)
+    text = (tmp_path / "r-short.txt").read_text()
+    assert 50_000 < len(text.encode()) <= 60_000 and "=" * 100 not in text
+    assert all(f"== part {i} " in text for i in range(160))
