@@ -645,7 +645,8 @@
   "deviations_from_design": [
    "AP is sampled in one pass with the first 3 A1 samples of the problem shown in the prompt (the generator's functions take no attention mask, so the sequential prompting of v0.x is not used)",
    "judge calibration uses the approach labels stored in data/calibration only; HARP solution pairs are not in the repository and are not used",
-   "the generator-level replication with FLARE-9B (E5) is not implemented"
+   "the generator-level replication with FLARE-9B (E5) is not implemented",
+   "found 2026-12-27: the pilot split is one seeded draw of 100 of the 200 problems (v10.split), not a draw per level; the halves hold 20, 26, 22, 15, 17 (choosing) and 20, 14, 18, 25, 23 (test) problems of levels 1 to 5. The split is kept because the stored samples follow it; the report states H1 and H2 per level (src/sdrl/v10_records.py)"
   ],
   "planned_gpu_hours": {
    "check": 0.5,

@@ -796,6 +796,11 @@ def report_text(result):
         lines += [v10.TITLE, f"  analysis error: {r10['error']}"]
     elif "v10" in result:
         lines += v10.text(r10)
+    if "v10_records" in result:
+        from . import v10_records
+        rec = result["v10_records"]
+        lines += [v10_records.TITLE, f"  analysis error: {rec['error']}"] if rec and isinstance(rec.get("error"), str) \
+            else v10_records.text(rec)
     if "paper" in result:
         from . import paperdata
         try:
@@ -834,6 +839,11 @@ def report_text(result):
 def write_analysis(ctx, out=None):
     result = analyze(ctx)
     path = Path(out) if out else ctx.runs / "analysis" / "analysis.json"
+    try:   # files and denominators the plan of 2026-12-27 asks for (stored outputs only); never breaks the report
+        from . import v10_records
+        result["v10_records"] = v10_records.records(ctx, collect(ctx), result, path.parent / "v10")
+    except Exception as e:
+        result["v10_records"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     write_json(path, result)
     write_intermediate(path.with_name("intermediate.jsonl"), result["intermediate"])
     return path, result

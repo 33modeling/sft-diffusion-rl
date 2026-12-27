@@ -751,3 +751,154 @@ def test_temperature_whose_a2_stream_stopped_early_is_not_chosen(tiny, tmp_path)
     assert c["stats"]["a1-t0.6"]["unusable"].startswith("the A2 stream of this temperature stopped early")
     assert c["stats"]["a1-t1"]["a2_unusable"] is None and c["stats"]["a1-t1"]["unusable"] is None
     assert "a1-t0.6" not in c["a"]["eligible"] and c["a"]["chosen"] == "a1-t1"
+
+
+# ---------------------------------------------------------------- records of the plan of 2026-12-27
+def table(path):
+    import csv
+    with open(path) as handle:
+        return list(csv.DictReader(handle))
+
+
+def lines_of(path):
+    import gzip
+    with gzip.open(path, "rt") as handle:
+        return [json.loads(x) for x in handle]
+
+
+def test_records_files_and_denominators(adds):
+    from sdrl import analysis as A
+    from sdrl import v10
+    ctx, _ = adds
+    before = {p: p.read_bytes() for p in (ctx.runs / "sdrl/v10").rglob("COMPLETE.json")}
+    (ctx.runs / "queue-logs").mkdir(exist_ok=True)
+    log = ctx.runs / "queue-logs" / "t.jsonl"
+    log.write_text(json.dumps({"task": "v10/pilot/gen/a1-t1/shard00", "hours": 0.5, "gpus": 1}) + "\n")
+    try:
+        path, result = A.write_analysis(ctx, ctx.runs / "analysis" / "analysis.json")
+    finally:
+        log.unlink()
+    rec, base = result["v10_records"], path.parent / "v10"
+    assert not [k for k, v in rec.items() if isinstance(v, dict) and "error" in v], rec
+    assert before == {p: p.read_bytes() for p in (ctx.runs / "sdrl/v10").rglob("COMPLETE.json")}   # results untouched
+    d = ctx.complete("v10/pilot/decide")
+    # H1: the four counts add up to the denominator and repeat the registered b and c
+    pilot, h1 = table(base / "pilot.csv"), rec["pilot"]["h1"]
+    assert len(pilot) == len(v10.pilot_ids(ctx)) and sum(h1.values()) == d["h1"]["a1_unsolved"]
+    assert (h1["D only"], h1["A2 only"]) == (d["tests"]["H1"]["b"], d["tests"]["H1"]["c"])
+    assert {r["h1"] for r in pilot if r["half"] == "choosing"} == {"not tested (choosing half)"}
+    tested = [r for r in pilot if r["h2"] == "tested"]
+    assert len(tested) == rec["pilot"]["h2_problems"] == d["tests"]["H2"]["problems"]
+    assert abs(sum(int(r["j1_d_new"]) - int(r["j1_a2_new"]) for r in tested) / len(tested) - d["tests"]["H2"]["mean"]) < 1e-9
+    gate = json.loads((base / "gate.json").read_text())
+    assert gate["passed"] and gate["left_out"] == {} and gate["h1_denominators"]["neither"] == h1["neither"]
+    # selection: every pool problem, and the reason of every excluded one
+    sel, rows = ctx.complete("v10/select"), table(base / "selection.csv")
+    assert len(rows) == sel["pool"] and sum(r["eligible"] == "1" for r in rows) == sel["problems"]
+    assert all(bool(r["lacks"]) != (r["eligible"] == "1") for r in rows)
+    h = rec["selection"]["hi_lo"]
+    assert h["problems"] - h["same_group_count"] == sel["hi_above_lo_problems"] and h["same_solutions"] <= h["same_group_count"]
+    assert {c: round(v, 9) for c, v in h["groups"].items()} == {c: round(v, 9) for c, v in sel["groups_covered"].items()}
+    # solutions: ids, groups of the pool judge and the conditions that train on them
+    sols, pairs = lines_of(base / "solutions.jsonl.gz"), lines_of(base / "pairs.jsonl.gz")
+    data = json.loads((ctx.runs / "sdrl/v10/select/selected.json").read_text())["selected"]
+    pid = next(iter(data))
+    from sdrl.v10_records import solution_id
+    for cond, src in v10.SOURCES.items():
+        for x in data[pid][src]:
+            assert any(s["id"] == solution_id(pid, x) and cond in s["trained_in"] for s in sols)
+    known = {(s["problem"], s["id"]) for s in sols}
+    assert pairs and all((p["problem"], p["a"]) in known and (p["problem"], p["b"]) in known for p in pairs)
+    assert all(p["same"] in (True, False) for p in pairs)
+    assert {p["task"].split("/")[1] for p in pairs} == {"pilot", "judge"}
+    # stored H2 group counts come out again from the rebuilt groups
+    joint = v10.h2_inputs(ctx)
+    per = json.loads((ctx.runs / "sdrl/v10/pilot/judge/h2/j1/h2.json").read_text())
+    for q in joint:
+        assert per[q]["groups"] == len({s["groups"]["v10/pilot/judge/h2/j1"] for s in sols
+                                        if s["problem"] == q and "v10/pilot/judge/h2/j1" in s["groups"]})
+    # students, differences, cost, manuscript files
+    st = table(base / "student_metrics.csv")
+    assert len(st) == len(v10.rl_runs(ctx.cfg, ctx)) and {r["state"] for r in st} == {"finished"}
+    assert all(r["grpo_pass@1"] != "" and r["sft_updates"] != "" for r in st)
+    diffs = rec["differences"]["v10-primary"]
+    assert set(diffs) == {"AD - AA", "HI - LO", "AD - AX", "AD - AP", "DD - AA", "AD - R", "AA - R", "AX - AA", "AP - AA"}
+    assert set(rec["differences"]["v10-rep"]) == {"AD - AA", "AD - R", "AA - R"}
+    u, done = rec["unsolved"], ctx.complete("v10/unsolved")
+    assert u["never_solved"] == done["never_solved"] and u["with_solution"]["A1 or D"] == done["with_solution"]["A1 or D"]
+    assert u["with_solution"]["D"] <= u["with_solution"]["A1 or D"]
+    cost = {r["stage"]: r for r in rec["costs"]["stages"]}
+    assert cost["pilot"]["measured"] == 0.5 and cost["total"]["remaining_planned"] == 0
+    assert rec["costs"]["speed"]["sampling, AR mode"]["tasks"] == 1
+    for name in ("tab-pool", "tab-main", "tab-pilot-grid", "tab-cost", "fig-track"):
+        assert "\\begin{t" in (base / f"{name}.tex").read_text()
+    assert "pending" not in (base / "tab-pool.tex").read_text()
+    assert (base / "tab-main.tex").read_text().count("pending") == 8         # pass@16 only: the tiny evaluation has fewer samples
+    text = A.report_text(result)
+    part = text[text.index("records (files in"):]
+    for words in ("two different samplers", "H1 problems without a verified A1 sample", "eligible problems", "HI and LO on",
+                  "without any equation", "AD - R", "GPU hours"):
+        assert words in part, words
+    # a second report does not write the solution files again
+    stamp = (base / "solutions.jsonl.gz").stat().st_mtime_ns
+    A.write_analysis(ctx, path)
+    assert (base / "solutions.jsonl.gz").stat().st_mtime_ns == stamp
+
+
+def test_records_after_a_failed_gate_name_what_was_left_out(same):
+    from sdrl import analysis as A
+    ctx, _ = same
+    path, result = A.write_analysis(ctx, ctx.runs / "analysis" / "analysis.json")
+    rec, base = result["v10_records"], path.parent / "v10"
+    assert not [k for k, v in rec.items() if isinstance(v, dict) and "error" in v], rec
+    st = table(base / "student_metrics.csv")
+    gone = [r for r in st if r["state"] == "left out"]
+    assert {r["condition"] for r in gone} == {"AD", "HI", "LO", "DD"} and all("gate not passed" in r["reason"] for r in gone)
+    assert all(r["grpo_pass@1"] == "" for r in gone)                          # a run left out is no zero
+    assert "left out" in (base / "tab-main.tex").read_text() and "left out" in (base / "tab-pool.tex").read_text()
+    assert rec["differences"]["v10-primary"]["AD - AA"]["status"].startswith("left out")
+    assert "hi_lo" not in rec["selection"] and rec["unsolved"] is None
+    assert rec["reading"] == ["gate not passed: H3 and H4 are not tested; no claim about students trained on diffusion "
+                              "solutions"]
+
+
+def test_records_before_any_run(main):
+    from sdrl import analysis as A
+    path, result = A.write_analysis(main, main.runs / "analysis" / "analysis.json")
+    rec = result["v10_records"]
+    assert not [k for k, v in rec.items() if isinstance(v, dict) and "error" in v], rec
+    assert rec["pilot"] is None and rec["gate"] is None and rec["reading"] is None
+    assert rec["problems"]["choosing"]["problems"] == rec["problems"]["test"]["problems"] == 100
+    cost = {r["stage"]: r for r in rec["costs"]["stages"]}
+    for stage in ("check", "pilot", "generation", "selection", "students", "unsolved", "total"):   # table 8
+        assert abs(cost[stage]["remaining_planned"] - cost[stage]["registered_estimate"]) < 0.1, stage
+        assert cost[stage]["measured"] is None
+    text = A.report_text(result)
+    assert "DEVIATION: the registration says" in text and "not yet, H3 or H4 is open" in text
+    assert table(path.parent / "v10" / "student_metrics.csv")[0]["state"] == "pending"
+
+
+def test_reading_follows_the_registered_outcomes():
+    from sdrl.v10_records import reading
+    res = lambda a, b: {"decision": {}, "tests": {"H3": {"supported": a}, "H4": {"supported": b}}}     # noqa: E731
+    ax = lambda lo: {"s": {"AD - AX": {"ci95": [lo, 2.0]}}}                                            # noqa: E731
+    assert reading(res(None, True), {}, "s") is None and reading({"decision": None}, {}, "s") is None
+    assert "do not say that diversity carries it" in reading(res(True, False), ax(0.1), "s")[0]
+    assert "larger than with another AR family" in reading(res(True, False), ax(0.1), "s")[1]
+    assert "do not claim an advantage of its own" in reading(res(True, True), ax(-0.1), "s")[1]
+    assert "how solutions are chosen" in reading(res(False, True), {}, "s")[0]
+    assert "withdraw" in reading(res(False, False), {}, "s")[0]
+
+
+def test_equation_sets_empty_order_and_notation():
+    from sdrl.diversity import equations
+    from sdrl.v10 import equation_groups
+    from sdrl.v10_records import no_equations
+    assert equations("We argue by symmetry, so the answer follows.") == frozenset()
+    assert equations("3 + 4 = 7") == equations("4 + 3 = 7") == equations("$3+4=7$") == equations("3.0 + 4 = 7")
+    assert equations("3 + 4 = 7") != equations("10 - 3 = 7")
+    words = ["By symmetry it is seven.", "Counting gives seven.", "3 + 4 = 7"]
+    assert equation_groups(words) == [[0, 1], [2]]            # solutions without an equation share one group
+    assert no_equations([words, ["3 + 4 = 7"], []]) == {
+        "problems": 2, "solutions": 4, "share_without_equation": 0.5, "problems_with_such_a_group": 1,
+        "problems_all_in_that_group": 0}

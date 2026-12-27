@@ -17,7 +17,7 @@ from pathlib import Path
 LIMIT = int(float(os.environ.get("SHORT_REPORT_KB", "60")) * 1000)
 WIDTH = 400
 HEAD = re.compile(r"^(== (?!=)|={5} (?!END))\S")
-NEWEST = re.compile(r"sft-diffusion-v1\.0|design v17|\bv17\b|v10_report\.txt")
+NEWEST = re.compile(r"sft-diffusion-v1\.[01]|design v(17|18|2[01])|\bv(17|18|2[01])\b|v1[01]_report\.txt")
 STATUS = re.compile(r"^(== status|=+ STATUS|=+ UNFINISHED|== failures)")
 SKIP = re.compile(r"^(== (measured hours|grid\.json|.*intermediate records|generators|reward curves)"
                   r"|=+ COLLECT LOG|=+ FILE \S+\.(json|csv|dat|jsonl|tex) )")

@@ -60,6 +60,9 @@ v0.4, v0.3, v0.5, v0.7, v0.8, v1.0):
   reference or pool task (since 2026-12-25; the shares are in the report's pilot lines). A task that still fails with
   `EarlyStop` had not one well-formed answer in 16 problems, so the generator is broken: report its message and the
   task's `partial.jsonl` path. Shards that the older rule cut are continued from their saved rows by `run.sh`.
+  `report` also writes the v1.0 tables, denominators and left-out runs to `runs/analysis/v10/` (part
+  `== sft-diffusion-v1.0 records`; no task belongs to it). If that part prints `NOT DISTINCT`, report it at once: the two
+  modes gave the same texts and a person decides whether the main experiment goes on.
 - Planned Diffusion (PD; `docs/PLAN-planned-diffusion.md`; ids `planned/...`; screen rows `PD ...`; condition `B_PD`).
   Added when trigger T1 holds (the gate failed for Dream and for infilling) or T2 holds (primary study: all GRPO
   evaluations of B, D and Cp are done and H1 or H2 is not supported); recorded in `runs/sdrl/planned/trigger.json`.
@@ -370,7 +373,9 @@ How (CPU only, starts nothing on GPUs, safe to repeat; never two at the same tim
    `== pilot decision` part (chosen settings and the diversity check) once it exists; from `== analysis` every
    hypothesis line (H1 to H4 and the secondary lines) with mean difference, p-value and verdict; then the same lines
    of each follow-up part that has finished runs (`== Planned Diffusion follow-up`, `== sft-diffusion-v0.3` to
-   `== sft-diffusion-v0.8`, `== sft-diffusion-v1.0`). Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
+   `== sft-diffusion-v0.8`, `== sft-diffusion-v1.0`). From `== sft-diffusion-v1.0 records` send the lines `modes`,
+   `DEVIATION`, `H1 problems`, `eligible problems`, `HI and LO`, `what may be written` and the GPU-hour table as printed;
+   its differences are `recorded`. Parts that print `not finished yet`, `disabled` or `incomplete` are listed by name only.
    From `== sft-diffusion-v0.8` send H20 and H21, then the `coverage at N` rows as printed, under the word
    `recorded` (or its `not available: ...` line).
    `== manuscript values` (tagged lines `AUC`, `INTER`, `TRACK`, `GEN`, `EX`, `RLGAIN`, `LONGRL`, `FIT`, `COMPUTE`,
@@ -431,6 +436,7 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 | analysis, manuscript values, short report | `analysis.py`, `paperdata.py`, `scripts/short_report.py` | `test_analysis.py`, `test_paperdata.py`, `test_short_report.py` |
 | follow-ups | `planned.py`, `v03.py` to `v08.py` | the test file of the same name |
 | v1.0 and its generator | `v10.py`, `nemotron.py` | `test_v10.py` |
+| v1.0 records, files and manuscript tables (report only) | `v10_records.py` | `test_v10.py` (`-k "records or reading"`) |
 
 `configs/prereg.json` holds the sha256 of every registered file (`config_sha256`, the `files_sha256` blocks). After an
 allowed change to one of them record the change and update its hash there (`test_prereg.py`, `test_v10.py`).
