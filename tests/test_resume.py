@@ -75,6 +75,39 @@ def test_killed_dream_shard_keeps_its_finished_batches(tiny, tmp_path, monkeypat
     assert len(calls) == 3 - stop
 
 
+def test_generation_time_of_a_restarted_shard_covers_every_attempt(tiny, tmp_path, monkeypatch):
+    """The time of a shard is the sum over its saved blocks, not the time of the last attempt."""
+    import sdrl.measure as M
+    from sdrl.measure import generate_shard, generation_time
+    rt = dream(tiny, tmp_path)
+    now, limit, drawn = [0.], [1], []
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    real = type(rt)._sample_chunk
+
+    def slow(self, index, *a):
+        if len(drawn) >= limit[0]:
+            raise Killed()
+        drawn.append(len(index))
+        now[0] += 10.                              # every batch of 4 rows takes 10 s
+        return real(self, index, *a)
+    monkeypatch.setattr(type(rt), "_sample_chunk", slow)
+    s = {"kind": "diffusion", "batch": 4, "steps": 8, "temperature": 1.0, "top_p": 0.95, "alg": "entropy", "alg_temp": 0.5}
+
+    def go(out):
+        return generate_shard(rt, problems(6), generator="diffusion", task="math", gen_seed=1, n=2, max_new=8, settings=s,
+                              out_dir=out, block=4)
+    for stop in (1, 2):                            # killed inside the first block, and after it
+        out = tmp_path / f"s{stop}"
+        out.mkdir()
+        drawn.clear()
+        limit[0] = stop
+        with pytest.raises(Killed):
+            go(out)
+        limit[0] = 99
+        assert go(out)[1] == 30. and generation_time(out) == (30., 12)
+    assert M.TIMING == "timing.jsonl"
+
+
 def test_dream_block_cut_while_its_rows_were_written_is_drawn_the_same(tiny, tmp_path):
     rt = dream(tiny, tmp_path)
     for d in "ab":

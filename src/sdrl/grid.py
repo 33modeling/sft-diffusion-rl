@@ -1384,12 +1384,12 @@ def sample_source(ctx, t, out, *, generator, task_name, problems, settings, seed
 
 
 def shard_result(rows, engine, seconds, settings, length, out, **extra):
-    from .measure import write_rows
+    from .measure import generation_time, write_rows
     write_rows(out / "samples.jsonl.gz", rows)
     (out / "partial.jsonl").unlink(missing_ok=True)
     return {**extra, "engine": engine, "samples": len(rows), "correct": sum(r["correct"] for r in rows),
             "verified": sum(r["verified"] for r in rows), "unfinished": sum(not r["finished"] for r in rows),
-            "generation_seconds": seconds, "settings": {k: v for k, v in settings.items() if k != "batch"},
+            "generation_seconds": seconds, "generation_timed_samples": generation_time(out)[1], "settings": {k: v for k, v in settings.items() if k != "batch"},
             "length": length, "rows_sha256": sha256_file(out / "samples.jsonl.gz")}
 
 
@@ -1664,7 +1664,7 @@ def select_from(ctx, p, out, paths):
         for sid in shard_ids:
             rows[src] += read_rows(ctx.runs / PAIR / sid / "samples.jsonl.gz")
             c = ctx.complete(sid) or {}
-            hours[src] = hours.get(src, 0.) + c.get("generation_seconds", 0.) / 3600
+            hours[src] = hours.get(src, 0.) + (c.get("generation_seconds") or 0.) / 3600
             settings[src] = c.get("setting")
     S = cfg["selection"]
     selected, stats, intersection = select(problems, rows, k=S["k"], n=S["ngram"])

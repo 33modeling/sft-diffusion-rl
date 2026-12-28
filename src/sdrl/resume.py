@@ -115,10 +115,12 @@ def ar_sample(runtime, prompts, seeds, *, path, batch_seqs, **settings):
 
 @contextmanager
 def dream_chunks(runtime, path):
-    """Inside: every DreamRuntime batch (_sample_chunk) is kept for `path` (saved about once an hour), or read from it when it is there."""
+    """Inside: every DreamRuntime batch (_sample_chunk) is kept for `path` (saved about once an hour), or read from it
+    when it is there. Yields {"seconds": sampling time of the batches that were read, as measured when drawn}."""
+    kept = {"seconds": 0.}
     original = getattr(runtime, "_sample_chunk", None)
     if original is None:
-        yield
+        yield kept
         return
     target = runtime
     while "_rt" in getattr(target, "__dict__", {}):      # v0.5 wrappers hold the runtime in _rt
@@ -126,7 +128,8 @@ def dream_chunks(runtime, path):
     original = target._sample_chunk
     own = "_sample_chunk" in vars(target)
     base = {"policy": policy(target)}
-    stored = {r["key"]: r["rows"] for r in read_lines(path) if "key" in r and "rows" in r}
+    lines = [r for r in read_lines(path) if "key" in r and "rows" in r]
+    stored, took = {r["key"]: r["rows"] for r in lines}, {r["key"]: r.get("seconds") or 0. for r in lines}
     if stored:
         print(f"sampling continues: {len(stored)} batch(es) were saved before the restart", flush=True)
 
@@ -138,16 +141,18 @@ def dream_chunks(runtime, path):
                                      None if suffixes is None else list(map(int, suffixes[i]))] for i in index]})
         rows = stored.get(key)
         if rows is None:
+            began = time.monotonic()
             original(index, prompts, seeds, suffixes, settings, max_new, out)
             stored[key] = [out[i] for i in index]
-            saver.add([{"key": key, "rows": stored[key]}])
+            saver.add([{"key": key, "rows": stored[key], "seconds": time.monotonic() - began}])
         else:
+            kept["seconds"] += took.pop(key, 0.)
             for i, row in zip(index, rows):
                 out[i] = dict(row)
     target._sample_chunk = chunk
     saver = Saver(path)
     try:
-        yield
+        yield kept
     except BaseException:
         saver.close()
         raise

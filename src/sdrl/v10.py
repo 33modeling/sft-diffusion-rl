@@ -595,7 +595,7 @@ def sample_shard(ctx, out, s, problems, *, seed_name, n, gen_seed, strict, earli
     """n samples per problem under setting s -> (rows, engine name, seconds, stored settings, stop message). strict:
     True = a reference setting (fails only on broken output), None = the pool (never stops), False = a searched
     setting (stops when it is unusable)."""
-    from .measure import generate_shard, read_rows
+    from .measure import generate_shard, generation_time, read_rows
     from .resume import append
     cfg = ctx.cfg
     C = vcfg(cfg)
@@ -643,7 +643,7 @@ def sample_shard(ctx, out, s, problems, *, seed_name, n, gen_seed, strict, earli
         stop = str(error)
         order = {p["id"]: k for k, p in enumerate(problems)}
         rows = sorted(read_partial(partial), key=lambda r: (order[r["pid"]], r["j"]))
-        seconds = None
+        seconds = generation_time(out)[0]
     finally:
         if getattr(rt, "calls", None):
             append(calls, rt.calls)
@@ -1321,16 +1321,18 @@ def run_select(ctx, t, out):
         union["A1 or D"] = len(solved_by["A1"] | solved_by["D"])
         union["D, not A1 or A2"] = len(solved_by["D"] - solved_by["A1"] - solved_by["A2"])
         union["A2, not A1 or D"] = len(solved_by["A2"] - solved_by["A1"] - solved_by["D"])
-    hours = {}
+    hours, timed = {}, {}
     for src in sources:
-        hours[src] = sum((ctx.complete(x) or {}).get("generation_seconds") or 0. for x in shards_over(ctx, src, 0, len(pool))) / 3600
+        done = [ctx.complete(x) or {} for x in shards_over(ctx, src, 0, len(pool))]
+        hours[src] = sum(c.get("generation_seconds") or 0. for c in done) / 3600
+        timed[src] = sum(c.get("generation_timed_samples") or 0 for c in done)
     levels = Counter(str(ctx.dataset.problem(i).get("level")) for i in ids)
     return {"task": p["task"], "gen_seed": p["gen_seed"], "k": k, "pool": len(pool), "problems": len(ids),
             "sources": {src: {"samples": len(rows[src]), "accuracy": mean([r["correct"] for r in rows[src]]),
                               "verified": mean([r["verified"] for r in rows[src]]), "solved": len(solved_by[src]),
                               "with_min_distinct": sum(len(v) >= int(S["min_distinct"]) for v in cands[src].values()),
                               "distinct_per_problem": mean([len(cands[src].get(i, [])) for i in pool]),
-                              "generation_gpu_hours_measured": hours[src]} for src in sources},
+                              "generation_gpu_hours_measured": hours[src], "timed_samples": timed[src]} for src in sources},
             "solved_union": union, "conditions": conds, "measure": d["measure"] if passed else None,
             "groups_from": "judge" if groups else ("equation sets" if passed else None),
             "added": source_stats(ctx, p, selected, ids, [SOURCES[c] for c in conds]),
@@ -1655,7 +1657,9 @@ def text(r):
         for src, v in s["sources"].items():
             lines.append(f"    {src:<3} accuracy {fmt(100 * v['accuracy'])}  solved {v['solved']}  with two distinct "
                          f"{v['with_min_distinct']}  distinct per problem {fmt(v['distinct_per_problem'])}  measured "
-                         f"GPU-h {fmt(v['generation_gpu_hours_measured'])}")
+                         f"GPU-h {fmt(v['generation_gpu_hours_measured'])}"
+                         + (f" (covers {v['timed_samples']} of {v['samples']} samples: the others were saved before the "
+                            "time was kept across restarts)" if v.get("timed_samples", v["samples"]) < v["samples"] else ""))
         lines.append("    solved by the union: " + ", ".join(f"{k} {v}" for k, v in s["solved_union"].items()))
         if s.get("groups_covered"):
             lines.append("    groups covered by the four added solutions: "

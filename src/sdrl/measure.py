@@ -22,7 +22,7 @@ from pathlib import Path
 import time
 
 from . import diversity
-from .resume import ar_sample, dream_chunks
+from .resume import append, ar_sample, dream_chunks, read_lines
 from .scoring import score, verified, verified_body
 from .util import mean, stable_seed, write_json
 
@@ -52,6 +52,16 @@ def pass_at_k(n, c, k):
 
 
 # ---------------------------------------------------------------- generation (one shard of one generator)
+TIMING = "timing.jsonl"
+
+
+def generation_time(out_dir):
+    """(seconds, rows they cover) of a shard over every attempt, from timing.jsonl (one line per saved block).
+    (None, 0) when no block was timed. Rows saved before this file existed (2026-12-29) are not covered."""
+    rows = [r for r in read_lines(Path(out_dir) / TIMING) if "seconds" in r and "rows" in r]
+    return (sum(r["seconds"] for r in rows), sum(r["rows"] for r in rows)) if rows else (None, 0)
+
+
 def sample_row(runtime, p, j, o, task, infill=False):
     text = runtime.decode(o["response_ids"])
     row = {"pid": p["id"], "j": j, "text": text, "tokens": len(o["response_ids"]), "finished": bool(o["finished"])}
@@ -90,7 +100,8 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
     there). generator = the seed name of the source (generator, or pilot setting key). settings: "kind", sampler
     fields, "prompt" ("standard" | "different": sample j sees the last `window` earlier samples of its problem, so
     samples are drawn in rounds j = 0..n-1 over all problems), "infill" (Dream: answer-conditioned infilling).
-    engine: optional callable(prompts, seeds) -> outputs replacing runtime sampling (vLLM). Returns (rows, seconds)."""
+    engine: optional callable(prompts, seeds) -> outputs replacing runtime sampling (vLLM). Returns (rows, seconds):
+    seconds of every saved block over all attempts (generation_time), so a restart does not shorten it."""
     from .prompts import infill_suffix
     out_dir = Path(out_dir)
     partial = out_dir / "partial.jsonl"
@@ -110,10 +121,10 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
     if strategic:
         from .prompts import STRATEGIES
     window = int(settings.get("window", 3))
-    started = time.monotonic()
     total = len(problems) * n
 
     def run(todo):   # todo = [(problem, j)]
+        began, restored = time.monotonic(), 0.
         prompts, seeds, suffixes = [], [], []
         for p, j in todo:
             earlier = None
@@ -129,8 +140,9 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
         if engine is not None:
             outs = engine(prompts, seeds)
         elif settings["kind"] == "diffusion":     # a block of Dream batches takes 1-2 h: saved about once an hour
-            with dream_chunks(runtime, chunks):
+            with dream_chunks(runtime, chunks) as kept:
                 outs = _sample(runtime, prompts, seeds, settings, max_new, suffixes if infill else None)
+            restored = kept["seconds"]
         else:
             outs = _sample(runtime, prompts, seeds, settings, max_new, suffixes if infill else None)
         rows = [sample_row(runtime, p, j, o, task, infill) for (p, j), o in zip(todo, outs)]
@@ -142,6 +154,7 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
                 handle.write(json.dumps(r, ensure_ascii=False) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
+        append(out_dir / TIMING, [{"rows": len(rows), "seconds": time.monotonic() - began + restored}])
         chunks.unlink(missing_ok=True)            # the rows of the block are in partial.jsonl now
         for r in rows:
             done.setdefault(r["pid"], {})[r["j"]] = r
@@ -166,7 +179,7 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
                 if any(len(done.get(p["id"], {})) < n for p in part):
                     run([(p, j) for p in part for j in range(n)])
     rows = [done[p["id"]][j] for p in problems for j in range(n)]
-    return rows, time.monotonic() - started
+    return rows, generation_time(out_dir)[0]
 
 
 class VLLMEngine:
