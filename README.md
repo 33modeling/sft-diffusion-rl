@@ -88,7 +88,7 @@ failure records; with nodes restarting all the time, two code bugs then reran fo
 
 - Code: this checkout (on the cluster: the `/user-volume` checkout, updated with `git pull` from the mirror).
 - Everything else: `$WORK = /group-volume/<user>/sft-diffusion-rl` (`runs/` = task outputs, `logs/` =
-  per-GPU worker logs, prefetch log, CPU-test log, reports; `runtime/<user>/<host>/` = HOME, TMP and caches;
+  per-GPU worker logs, prefetch log, CPU-test log; `runtime/<user>/<host>/` = HOME, TMP and caches;
   `model-revisions.json` = commits of models without a pin in `configs/h100.json`, recorded at first download). `runs` in the checkout is a link to
   `$WORK/runs`. Another WORK is refused unless `SDRL_ALLOW_ANY_WORK=1`.
 - Models: `/group-volume/data/hf_home` when it exists and is writable, else `$WORK/hf`; downloaded on demand
@@ -96,7 +96,7 @@ failure records; with nodes restarting all the time, two code bugs then reran fo
   Datasets are not downloaded on the cluster: `data/processed/processed.json` is committed (pinned sources and
   sha256 in `src/sdrl/data.py`, `data/processed/manifest.json`).
 - Judge calibration data (arXiv 2606.29985 release) is committed too: `data/calibration/approaches.json`.
-- The report: `$WORK/logs/report-<host>-<time>.txt` (status, pilot decision with every setting, intersection
+- The report: `$WORK/reports/<UTC date>/report-<host>-<time>.txt` (status, pilot decision with every setting, intersection
   difficulty, judge calibration, H1–H4 with Holm and MDE, secondary tests, auxiliary diversity, exploratory tracking
   and predictors, per-seed values, generator statistics, reward curves, measured GPU hours, failures);
   `runs/analysis/analysis.json` holds the same numbers; `runs/analysis/intermediate.jsonl` holds the intermediate

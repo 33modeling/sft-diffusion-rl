@@ -109,7 +109,7 @@ only in the report and `runs/analysis/analysis.json`; `status` shows progress on
   it (Ctrl-C or TERM to this script) stops this node's workers; their tasks resume later from the last checkpoint.
 - `status` only displays. `--full` adds every detail section (`--all-nodes` then also lists gone workers). `--watch`
   redraws forever and never returns: leave it to humans. "setup has not run yet" as its answer: report that.
-- `report` writes `$WORK/logs/report-<host>-<YYYYmmdd-HHMM>.txt` (full status, analysis, every failure record with
+- `report` writes `$WORK/reports/<UTC date>/report-<host>-<YYYYmmdd-HHMM>.txt` (full status, analysis, every failure record with
   the end of its traceback) and rewrites `runs/analysis/analysis.json` and `intermediate.jsonl`.
 - Always go through run.sh: it calls `python -m sdrl ...` with the right config and environment.
 
@@ -187,7 +187,8 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
 | `runs/.leases/<key>/owner.json`, `runs/.workers/*.json`, `runs/queue-logs/*.jsonl` | who runs a task now (worker = host:gpu:pid, start, last heartbeat); worker heartbeats with state and idle reason; finished tasks with measured hours |
 | `runs/analysis/analysis.json`, `intermediate.jsonl` | the numbers behind the report |
 | `$WORK/logs/queue-<host>-gpu<ids>.log` | worker log; lines `start <id>`, `done  <id> in ...h`, `FAIL  <id> (n/2): <error>`, `WAIT  ...`, `LOST  ...`, `STALL ...`, `queue idle: ...`, `stopping this worker: ...` (section 5.1) |
-| `$WORK/logs/prefetch-<host>.log`, `report-<host>-<time>.txt` | model download log; reports |
+| `$WORK/logs/prefetch-<host>.log` | Model download log |
+| `$WORK/reports/YYYY-MM-DD/` | Full reports and short copies by UTC date. Old reports in `logs/` stay in place. |
 | `configs/main.json`, `h100.json`, `prereg.json` | settings, pinned model commits, the registration (holds the sha256 of both configs and the data) |
 
 ## 5. What you may do, and what you must never do
@@ -366,7 +367,7 @@ When:
 
 How (CPU only, starts nothing on GPUs, safe to repeat; never two at the same time):
 1. `bash scripts/run.sh report`. It rewrites `runs/analysis/analysis.json` and `intermediate.jsonl` and writes
-   `$WORK/logs/report-<host>-<YYYYmmdd-HHMM>.txt`; it prints the path.
+   `$WORK/reports/<UTC date>/report-<host>-<YYYYmmdd-HHMM>.txt`; it prints the path.
 2. List its parts: `grep -n "^== " <file>`. Read the parts you send with `sed -n '<from>,<to>p' <file>`; do not
    print the whole file.
 3. Send, in this order: the file path and the title line of its status part (time, code); the box lines; the

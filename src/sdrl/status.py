@@ -763,11 +763,9 @@ def worker_log_line(model, w):
     if model["log_dir"] is None or not w.get("visible"):
         return None
     ids = str(w["visible"]).replace(",", "-")
-    for path in sorted(model["log_dir"].glob(f"queue-{w['host']}*-gpu{ids}.log")):
-        lines = [x.strip() for x in tail(path) if x.strip()]
-        if lines:
-            return lines[-1][:160]
-    return None
+    # The launcher names each file with hostname -s. A prefix glob can also pick up node10 for node1.
+    path = model["log_dir"] / f"queue-{w['host']}-gpu{ids}.log"
+    return next((line.strip()[:160] for line in reversed(tail(path)) if line.strip()), None)
 
 
 def node_lines(model, width, wanted, all_nodes=False):

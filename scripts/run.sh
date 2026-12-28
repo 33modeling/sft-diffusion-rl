@@ -238,7 +238,10 @@ c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) 
 }
 
 report() {
-  local out=$WORK/logs/report-$HOST-$(date +%Y%m%d-%H%M).txt
+  local day stamp out
+  read -r day stamp < <(date -u '+%F %Y%m%d-%H%M')
+  mkdir -p "$WORK/reports/$day"
+  out=$WORK/reports/$day/report-$HOST-$stamp.txt
   "$(python_path)" -m sdrl --config "$CONFIG" report --out "$out" >/dev/null
   echo "$out"
   "$(python_path)" scripts/short_report.py "$out" || echo "(no short copy; the full file above is complete)"
