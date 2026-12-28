@@ -49,7 +49,12 @@ the Dream pilot once more with answer-conditioned infilling; if that fails too, 
 outcome is recorded as negative. The code decides; you only read the file.
 
 **Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.6,
-v0.4, v0.3, v0.5, v0.7, v0.8, v1.0):
+v0.4, v0.3, v0.5, v0.7, v0.8, v1.0, v1.1):
+- v1.1 (`docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md`; ids `v11/...`; last in the queue; screen rows `v1.1 ...`):
+  appears after the v1.0 gate has been decided. AR samples for the GPU time of the diffusion mode (H5), condition HA with 16
+  experiments of 600 GRPO updates (H6, only when the gate passed), and the final v1.0 students on AMC 2023, AIME 2024 and
+  AIME 2025 (`v11/tests/...`, evaluation only). Report part `== sft-diffusion-v1.1`. If it prints `CAPPED`, AR got less than
+  equal time: say so with the number.
 - v1.0 (`docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md`; ids `v10/...`; always listed, last in the queue;
   screen rows `v1.0 ...`): one generator (`nvidia/Nemotron-Labs-Diffusion-8B`) in AR mode and diffusion mode, its own
   hypotheses H1 to H4 (report part `== sft-diffusion-v1.0`). Tasks appear in steps: `v10/check/v1`, then the pilot,
@@ -437,6 +442,7 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 | analysis, manuscript values, short report | `analysis.py`, `paperdata.py`, `scripts/short_report.py` | `test_analysis.py`, `test_paperdata.py`, `test_short_report.py` |
 | follow-ups | `planned.py`, `v03.py` to `v08.py` | the test file of the same name |
 | v1.0 and its generator | `v10.py`, `nemotron.py` | `test_v10.py` |
+| v1.1, equal GPU time and other test sets | `v11.py` | `test_v11.py` |
 | v1.0 records, files and manuscript tables (report only) | `v10_records.py` | `test_v10.py` (`-k "records or reading"`) |
 
 `configs/prereg.json` holds the sha256 of every registered file (`config_sha256`, the `files_sha256` blocks). After an

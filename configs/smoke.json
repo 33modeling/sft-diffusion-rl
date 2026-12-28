@@ -48,5 +48,7 @@
          "updates": 4, "record_at": 2,
          "unsolved": {"enabled": true, "samples": 2, "problems": null},
          "replication": {"enabled": true, "name": "v10-rep", "student": "tiny-other-student",
-                         "conditions": ["AA", "AD", "R"], "seeds": [1], "optional": true}}
+                         "conditions": ["AA", "AD", "R"], "seeds": [1], "optional": true}},
+ "v11": {"enabled": true, "alpha": 0.3, "budget": {"max_samples": 12, "round_samples": 4}, "shard_problems": 2, "candidates": 4, "seeds": 2,
+         "tests": {"sets": ["amc23"], "samples": 4}}
 }

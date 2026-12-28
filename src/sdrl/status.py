@@ -63,7 +63,10 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           # sft-diffusion-v1.0 (docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md), last
           ("v10-check", "v1.0 model check", "tasks"), ("v10-pilot", "v1.0 pilot", "tasks"),
           ("v10-generate", "v1.0 generation", "tasks"), ("v10-select", "v1.0 selection", "tasks"),
-          ("v10-students", "v1.0 students", "tasks"), ("v10-record", "v1.0 unsolved", "tasks"))
+          ("v10-students", "v1.0 students", "tasks"), ("v10-record", "v1.0 unsolved", "tasks"),
+          # sft-diffusion-v1.1 (docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md), last
+          ("v11-pilot", "v1.1 equal time", "tasks"), ("v11-generate", "v1.1 generation", "tasks"),
+          ("v11-students", "v1.1 students", "tasks"), ("v11-tests", "v1.1 other test sets", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s
@@ -1317,14 +1320,18 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "v10-generate": "v1.0 generation over the pool (AR mode twice, other AR family, AR told to differ, diffusion mode)",
               "v10-select": "v1.0 group and select the four added solutions of every condition",
               "v10-students": "v1.0 students: SFT on mixed sources, GRPO to 600 updates",
-              "v10-record": "v1.0 training problems the SFT-only student never solves"}
+              "v10-record": "v1.0 training problems the SFT-only student never solves",
+              "v11-pilot": "v1.1 AR samples for the GPU time of the diffusion mode, pilot problems",
+              "v11-generate": "v1.1 the same over the training problems, group and select condition HA",
+              "v11-students": "v1.1 students of condition HA: SFT, GRPO to 600 updates",
+              "v11-tests": "v1.1 final students on AMC 2023, AIME 2024, AIME 2025"}
 
 
 def _study(block):
     return "v0.3" if block.startswith("v03") else "v0.4" if block.startswith("v04") else \
         "v0.5" if block.startswith("v05") else "v0.6" if block.startswith("v06") else \
         "v0.7" if block.startswith("v07") else "v0.8" if block.startswith("v08") else \
-        "v1.0" if block.startswith("v10") else \
+        "v1.0" if block.startswith("v10") else "v1.1" if block.startswith("v11") else \
         "planned diffusion" if block.startswith("pd-") else "main study"
 
 
@@ -1366,7 +1373,7 @@ def speed_lines(model, running, width):
 
 
 
-EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|v10|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|v10|v11|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
 STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
 
 

@@ -1,0 +1,37 @@
+{
+ "registered": "2026-12-29, sft-diffusion-v1.1; before any v1.1 task ran and before any v1.0 result was read",
+ "design": "docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md",
+ "code": "src/sdrl/v11.py, settings in configs/v11.json",
+ "scope": "H5 and H6 belong to v1.1. H1 to H4 of v1.0, its conditions, tests and tasks are unchanged. The shard outputs of v1.0 are read, never written",
+ "alpha": 0.05,
+ "seeds": 16,
+ "hypotheses": {
+  "H5": {
+   "comparison": "D (16 samples) solves > L (N samples, equal GPU time) solves, on the test-half problems where all 16 A1 samples are wrong",
+   "test": "one-sided exact sign test on the discordant problems"
+  },
+  "H6": {
+   "comparison": "HI > HA, pass@1 on MATH-500 after 600 GRPO updates",
+   "test": "one-sided paired t over 16 seeds; only when the v1.0 gate passed"
+  }
+ },
+ "family": "Holm over {H5, H6}; H5 alone when the v1.0 gate did not pass",
+ "samples": "N = 16 x ceil(seconds per diffusion sample / seconds per AR sample) from the model calls of the v1.0 pilot shards, at most 512. L = the A2 samples of v1.0 followed by N - 16 new samples of the same setting",
+ "recorded_without_decision": [
+  "problems solved and equation sets of L at 16, 32, 64, ... N samples",
+  "AMC 2023, AIME 2024 and AIME 2025: share of correct responses of every final v10-primary and HA student, paired differences AD-AA, HI-LO, HI-HA, AD-AX with 95% intervals"
+ ],
+ "planned_gpu_hours": "about 286 with 4,000 selected training problems (estimate)",
+ "literature": [
+  "2407.21787",
+  "2603.22075",
+  "2612.30417",
+  "2609.33780"
+ ],
+ "files_sha256": {
+  "configs/v11.json": "0c6501549fd55fc2b4d943601aeafaaa6c06cfd5fc21eeb293c59f019aba4920",
+  "src/sdrl/v11.py": "22021b6072bf3dad4fe46c2589c4fc7d6fc7cfa51240229d5e19eb7be70b48b4",
+  "data/extra/tests.json": "7ae797e9f4066470f08128ba491efd20393342ddc1d9174168c149ea37d5b2cf",
+  "docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md": "fe0b7653c36179842bbb1e13a722043bde1685a39cacce848bf2ad58a73b9f53"
+ }
+}

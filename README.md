@@ -207,6 +207,15 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v1.1: AR mode at equal GPU time, other test sets (registered 2026-12-29)
+
+docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md (Korean), configs/v11.json, configs/prereg-v11.json, src/sdrl/v11.py. Same
+commands; ids `v11/...`, listed after v1.0 once its gate has been decided. v1.0 compares equal sample counts; v1.1 gives the AR
+mode as many samples as fit in the GPU time of the diffusion samples. H5: D still solves problems that this larger AR stream does
+not. H6: HI > HA after GRPO, where HA is chosen like HI from the larger AR stream (16 seeds; needs a passed gate). The final
+students are also evaluated on AMC 2023, AIME 2024 and AIME 2025 (data/extra/tests.json; recorded, no test). Planned cost about
+290 GPU-hours (estimate). Not yet run on the H100.
+
 ## sft-diffusion-v1.0: same weights, two decoding modes (registered 2026-12-22)
 
 docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md (Korean), settings in configs/v10.json, code in src/sdrl/v10.py

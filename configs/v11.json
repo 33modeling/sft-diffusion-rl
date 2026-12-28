@@ -1,0 +1,30 @@
+{
+ "v11": {
+  "note": "sft-diffusion-v1.1 (registered 2026-12-29 before any v1.1 run and before any v1.0 result was read; docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md, configs/prereg-v11.json, src/sdrl/v11.py). Read by grid.load_config after configs/v10.json. Uses the outputs of v1.0; changes none of its tasks.",
+  "enabled": true,
+  "alpha": 0.05,
+  "budget": {
+   "max_samples": 512,
+   "round_samples": 32
+  },
+  "shard_problems": 16,
+  "candidates": 8,
+  "condition": "HA",
+  "seeds": 16,
+  "tests": {
+   "file": "data/extra/tests.json",
+   "sets": [
+    "amc23",
+    "aime24",
+    "aime25"
+   ],
+   "samples": 64
+  },
+  "estimates_hours": {
+   "note": "planning estimates: 14 AR samples per diffusion sample from the v1.0 planning speeds (4.2 against 0.3 GPU-hours per 1,000 samples); pool samples assume that a problem needs half of its budget before it has `candidates` solutions with different equation sets",
+   "ratio": 14,
+   "used_share": 0.5,
+   "judge_pairs_per_problem": 100
+  }
+ }
+}

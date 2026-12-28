@@ -60,7 +60,7 @@ CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planne
                     "P1": "dream-one", "P2": "dream-two",
                     # sft-diffusion-v1.0 (v10.py): two AR-mode solutions plus two of another source, or four
                     "AA": "v10-aa", "AD": "v10-ad", "HI": "v10-hi", "LO": "v10-lo", "AX": "v10-ax", "AP": "v10-ap",
-                    "DD": "v10-dd"}
+                    "DD": "v10-dd", "HA": "v11-ha"}      # HA: sft-diffusion-v1.1 (v11.py)
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -95,6 +95,9 @@ def load_config(path=None, overrides=None):
     if added.exists():
         extra = read_json(added)
         cfg = deep_update(cfg, {k: extra[k] for k in ("v10", "model_revisions") if k in extra})
+    added = default.with_name("v11.json")     # sft-diffusion-v1.1: its section only
+    if added.exists():
+        cfg = deep_update(cfg, {"v11": read_json(added)["v11"]})
     for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
         if part and Path(part).resolve() != default.resolve():
             cfg = deep_update(cfg, read_json(part))
@@ -549,6 +552,13 @@ def build_queue(ctx):
         out += v10_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v10/queue-error", "v10-check", "v10_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v1.1 (docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md, src/sdrl/v11.py): last. Same rule.
+    try:
+        from .v11 import v11_tasks
+        out += v11_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v11/queue-error", "v11-pilot", "v11_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -1214,6 +1224,11 @@ def v10_executors():
     return EXECUTORS
 
 
+def v11_executors():
+    from .v11 import EXECUTORS
+    return EXECUTORS
+
+
 def v07_executors():
     from .v07 import EXECUTORS
     return EXECUTORS
@@ -1240,7 +1255,8 @@ def execute(ctx, t):
            "pd_trigger": run_pd_trigger, "pd_annotate": run_pd_annotate, "pd_gen_sft": run_pd_gen_sft,
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
            "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
-           **v06_executors(), **v07_executors(), **v08_executors(), **v10_executors()}[t["kind"]]
+           **v06_executors(), **v07_executors(), **v08_executors(), **v10_executors(),
+           **v11_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
