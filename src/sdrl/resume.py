@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import time
 
+from . import h100_ops as ops, operations
 from .util import sha256_json
 
 
@@ -61,6 +62,7 @@ def _write_batch(handle, rows):
 
 
 def append(path, rows):
+    operations.before_save()
     with _open_log(path) as handle:
         _write_batch(handle, rows)
         os.fsync(handle.fileno())
@@ -72,20 +74,27 @@ class Saver:
 
     def __init__(self, path):
         self.path, self.handle, self.last = path, None, time.monotonic()
+        self.cost = self.progress = None
 
-    def add(self, rows):
+    def add(self, rows, *, progress=None):
+        operations.before_save()
         if self.handle is None:
             self.handle = _open_log(self.path)
         _write_batch(self.handle, rows)
-        if time.monotonic() - self.last >= save_seconds():
+        self.progress = progress
+        if time.monotonic() - self.last >= ops.interval(default=save_seconds(), save_seconds=self.cost):
             self.close()
 
     def close(self):
         if self.handle is not None:
             with self.handle as handle:
                 self.handle = None
+                began = time.monotonic()
                 handle.flush()
                 os.fsync(handle.fileno())
+                self.cost = time.monotonic() - began
+                if self.progress:
+                    operations.progress(*self.progress, saved=True)
         self.last = time.monotonic()
 
 
@@ -94,12 +103,22 @@ def policy(runtime):
     return f() if f is not None else None
 
 
+def _verified_rows(path, field):
+    for row in read_lines(path):
+        if not isinstance(row, dict) or not isinstance(row.get("key"), str) or field not in row:
+            continue
+        # Legacy partial files did not carry a digest. A damaged new row must be drawn again.
+        if "sha256" in row and row["sha256"] != sha256_json([row["key"], row[field]]):
+            continue
+        yield row
+
+
 def ar_sample(runtime, prompts, seeds, *, path, batch_seqs, **settings):
     """runtime.sample(prompts, seeds, batch_seqs=..., **settings), saved by batch. The caller removes the
     file once its own result is written."""
     base = sha256_json({"settings": settings, "policy": policy(runtime)})
     keys = [sha256_json([base, list(map(int, p)), int(s)]) for p, s in zip(prompts, seeds)]
-    stored = {r["key"]: r["out"] for r in read_lines(path) if "key" in r and "out" in r}
+    stored = {r["key"]: r["out"] for r in _verified_rows(path, "out")}
     out = [stored.get(k) for k in keys]
     order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
     parts = [order[s:s + batch_seqs] for s in range(0, len(order), batch_seqs)]
@@ -119,7 +138,8 @@ def ar_sample(runtime, prompts, seeds, *, path, batch_seqs, **settings):
                                  **settings)
             if len(got) != len(left):
                 raise ValueError(f"sampling returned {len(got)} rows for {len(left)} prompts")
-            saver.add([{"key": keys[i], "out": o} for i, o in zip(left, got)])
+            saver.add([{"key": keys[i], "out": o, "sha256": sha256_json([keys[i], o])} for i, o in zip(left, got)],
+                      progress=("sampling", done + len(left), len(out)))
             for i, o in zip(left, got):
                 out[i] = o
             done += len(left)
@@ -147,7 +167,7 @@ def dream_chunks(runtime, path):
     original = target._sample_chunk
     own = "_sample_chunk" in vars(target)
     base = {"policy": policy(target)}
-    lines = [r for r in read_lines(path) if "key" in r and "rows" in r]
+    lines = list(_verified_rows(path, "rows"))
     stored, took = {r["key"]: r["rows"] for r in lines}, {r["key"]: r.get("seconds") or 0. for r in lines}
     if stored:
         print(f"sampling continues: {len(stored)} batch(es) were saved before the restart", flush=True)
@@ -163,7 +183,9 @@ def dream_chunks(runtime, path):
             began = time.monotonic()
             original(index, prompts, seeds, suffixes, settings, max_new, out)
             stored[key] = [out[i] for i in index]
-            saver.add([{"key": key, "rows": stored[key], "seconds": time.monotonic() - began}])
+            saver.add([{"key": key, "rows": stored[key], "seconds": time.monotonic() - began,
+                        "sha256": sha256_json([key, stored[key]])}],
+                      progress=("dream", sum(item is not None for item in out), len(out)))
         else:
             kept["seconds"] += took.pop(key, 0.)
             for i, row in zip(index, rows):

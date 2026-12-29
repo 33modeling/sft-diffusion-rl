@@ -45,6 +45,7 @@ import traceback
 
 from . import models
 from .lease import host_of
+from . import h100_ops as ops, operations
 from .util import model_size, read_json, sha256_file, shuffled, stable_seed, tag, write_json, write_jsonl
 
 PAIR = "sdrl"
@@ -140,6 +141,7 @@ class Context:
         if lease is not None and lease.lost:     # set by the heartbeat thread: stop at the next progress report
             raise LeaseLost(f"lease of {lease.task['id']} taken over by another worker; stopping without writing")
         self.sign = time.time()
+        operations.progress(info.get("stage", "task"), info.get("done"), info.get("total"), saved=info.get("saved", False))
         if self.progress is not None:
             try:
                 write_json(self.progress, {**info, "time": time.time()})
@@ -168,6 +170,12 @@ class Context:
         if key in cache:
             return True
         if (self.dir(t) / "COMPLETE.json").exists():
+            if t.get("kind") in {"sft", "grpo", "gen_sft", "track", "eval"}:
+                try:
+                    if not operations.valid_record(self.dir(t), read_json(self.dir(t) / "COMPLETE.json")):
+                        return False
+                except (OSError, ValueError, KeyError, TypeError):
+                    return False
             if t.get("kind") == "pd_annotate":       # annotations of an older prompt are made again (pd-annotate-v2)
                 try:
                     if stale_annotation(t["id"], read_json(self.dir(t) / "COMPLETE.json")):
@@ -189,7 +197,12 @@ class Context:
         path = self.runs / PAIR / id / "COMPLETE.json"
         if not path.exists():
             return None
-        record = read_json(path)
+        try:
+            record = read_json(path)
+            if not operations.valid_record(path.parent, record):
+                return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
         if stale_annotation(id, record):      # same rule as done(): an older annotate shard is not a finished dep
             return None
         if str(id).startswith("v10/pilot/"):
@@ -684,7 +697,9 @@ def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=(), closed=(), rec
         return False
 
     best = {}
-    for t in tasks:
+    seconds = ops.remaining_seconds()
+    ctx.time_deferred = False
+    for t in operations.retry_first(tasks, leases):
         if t["gpus"] > gpus or ctx.done(t) or (t["pair"], t["id"]) in skip:
             continue
         if closed and family(t) in closed:
@@ -693,7 +708,11 @@ def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=(), closed=(), rec
             continue
         if leases is not None and (leases.failed(t) or leases.held(t) or leases.left_to_others(t)):
             continue
-        rank = (family(t) in avoid, (t["pair"], t["id"]) in recent, missing(t), t["gpus"] != gpus)
+        schedule = operations.time_rank(ctx, t, seconds)
+        if schedule is None:
+            ctx.time_deferred = True
+            continue
+        rank = (schedule, family(t) in avoid, (t["pair"], t["id"]) in recent, missing(t), t["gpus"] != gpus)
         if not any(rank):
             return t
         best.setdefault(rank, t)
@@ -1027,6 +1046,9 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
                 continue
             if state == "go on":
                 t = next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=health.avoid, recent=health.recent)
+        if t is None and getattr(ctx, "time_deferred", False):
+            log("queue deferred: insufficient time before the allocation ends; resume on a new node")
+            break
         if leases is not None and t is None:
             leases.beat_worker("idle", gpus=gpus, reason=idle_reason(ctx, tasks, leases, gpus))
         lease = None
@@ -1194,12 +1216,17 @@ def status(ctx, leases=None, *, now=None, log_dir=None):
     from .status import task_model
     model = task_model(ctx, leases, now=now, log_dir=log_dir)
     model["ctx"] = ctx
+    operations.publish(ctx, model)
     return model
 
 
 def format_status(model, **kwargs):
     from .status import render
-    return render(model, ctx=model.get("ctx"), **kwargs)
+    text = render(model, ctx=model.get("ctx"), **kwargs)
+    if kwargs.get("full") and model.get("ctx") is not None:
+        line = ops.summary(operations.work(model["ctx"]))
+        text = text.replace("\n", "\n" + line + "\n", 1)
+    return text
 
 
 
@@ -1250,6 +1277,11 @@ class NotReady(ModelWait):
 
 
 def execute(ctx, t):
+    with operations.task(ctx, t):
+        return _execute(ctx, t)
+
+
+def _execute(ctx, t):
     from .models import ModelMissing
     out = ctx.dir(t)
     out.mkdir(parents=True, exist_ok=True)
@@ -1278,7 +1310,9 @@ def execute(ctx, t):
                                f"and left out of the queue ({error})") from error
         raise
     ctx.check_lease()     # LeaseLost: taken over during the run, results not written
-    write_json(out / "COMPLETE.json", {**result, "task": t["id"], "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    checks = operations.seal(t, result, out)
+    ctx.check_lease()
+    write_json(out / "COMPLETE.json", {**result, **checks, "task": t["id"], "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
     return result
 
 
@@ -1915,29 +1949,40 @@ def run_track(ctx, t, out):
                                                           total=len(points) * total)
         name = f"u{snap['step']}"
         final_eval = f"{t['deps'][0]}/eval" if snap.get("final") and len(t["deps"]) > 1 else None
-        if final_eval and not (out / f"{name}.json").exists():
+        key = operations.sha256_json([snap["sha256"], snap["step"], final_eval, problems, E, T, S, set_name])
+        verified = operations.checked_snapshot(out, name, key)
+        if final_eval and not verified:
             ev = ctx.complete(final_eval)
             if ev.get("policy_hash") not in (None, done.get("final_policy_hash")):
                 raise ValueError(f"{final_eval} evaluated another policy than {t['deps'][0]}")
-            reuse_rows(read_rows(ctx.runs / PAIR / final_eval / "eval.rows.jsonl.gz"), [x["id"] for x in problems],
+            source = ctx.runs / PAIR / final_eval / "eval.rows.jsonl.gz"
+            if ev.get("rows_sha256") and sha256_file(source) != ev["rows_sha256"]:
+                raise ValueError(f"{final_eval} saved response checksum differs")
+            reuse_rows(read_rows(source), [x["id"] for x in problems],
                        samples=T["samples"], pass1_samples=E["pass1_samples"], out_dir=out,
                        rows_name=f"{name}.rows.jsonl.gz", summary_name=f"{name}.json", embedder=ctx.embedder(),
                        n=S["ngram"], near_duplicate=S["near_duplicate"],
                        meta={"snapshot": snap["step"], "source": final_eval, "eval_seed": E["eval_seed"],
                              "set": set_name, "temperature": E["temperature"],
                              "max_new_tokens": cfg["tasks"][p["task"]]["student_length"]})
-        if not (out / f"{name}.json").exists():
+        elif not verified:
             load_adapter(snap["adapter"], rt, sha256=snap["sha256"])
             evaluate(rt, problems, eval_seed=E["eval_seed"], set_name=set_name, samples=T["samples"],
                      pass1_samples=E["pass1_samples"], temperature=E["temperature"], top_p=E["top_p"],
                      max_new=cfg["tasks"][p["task"]]["student_length"], out_dir=out, batch_seqs=E["sample_batch"],
                      embedder=ctx.embedder(), n=S["ngram"], near_duplicate=S["near_duplicate"], auc_k=0,
                      meta={"snapshot": snap["step"]}, rows_name=f"{name}.rows.jsonl.gz", summary_name=f"{name}.json")
+        if not verified:
+            digest = operations.commit_snapshot(out, name, key, problems, T["samples"])
+        else:
+            digest = read_json(out / f"{name}.verified.json")["rows"]
+        operations.progress("tracking", k + 1, len(points), saved=True)
         s = read_json(out / f"{name}.json")
         snaps.append({"step": snap["step"], "rows": f"{name}.rows.jsonl.gz", "pass@1": s["pass@1"],
                       "pass@k": s["pass@k"], "diversity": s["diversity"], "entropy": s.get("entropy"),
-                      "adapter_sha256": snap["sha256"], "final": bool(snap.get("final")),
+                      "adapter_sha256": snap["sha256"], "rows_sha256": digest, "final": bool(snap.get("final")),
                       "source": "eval" if s.get("source") else "sampled"})
+    operations.check_rewards(done, snaps)
     return {"study": p["study"], "condition": p["condition"], "seed": p["seed"], "phase": "track",
             "problems": len(problems), "samples": T["samples"], "set": set_name, "snapshots": snaps}
 

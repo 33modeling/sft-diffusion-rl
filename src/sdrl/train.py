@@ -2,8 +2,8 @@
 
 A run = a start adapter (a fresh LoRA adapter, B = 0, A from the run's adapter seed; or a finished run's adapter), a
 fresh AdamW (no weight decay), gradient clipping, and a fixed list of steps in plan.json. latest.pt (adapter,
-optimizer, step) is written every `checkpoint_every` steps; a restarted run resumes from it after checking the plan
-hash and the policy hash. All random draws are seeded per (run seed, step, item), so a resumed run repeats the same
+optimizer, history) is written at most 25 updates apart or earlier under time pressure. A restart verifies hashes
+and falls back to previous.pt if needed. Random draws are seeded per (run seed, step, item), so a resumed run repeats the same
 draws.
 
 SFT step: the examples of the step (target tokens = solution + end token).
@@ -37,12 +37,14 @@ checkpoint is chosen by accuracy.
 """
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import time
 
 import torch
 
-from . import lora
+from . import h100_ops as ops, lora, recovery
 from .util import read_json, read_jsonl, sha256_file, sha256_json, stable_seed, write_json, write_jsonl
 
 
@@ -86,6 +88,7 @@ class Run:
         self.out = Path(out_dir)
         self.plan_hash = sha256_json(plan)
         self.report = report
+        self._validated, self._snapshots = None, {}
         self.guard = guard or (lambda: None)   # raises when this worker lost its lease (grid.Context.check_lease)
 
     def start(self):
@@ -96,79 +99,91 @@ class Run:
 
     def run(self):
         complete = self.out / "COMPLETE.json"
+        self.guard()
         if complete.exists():
-            return read_json(complete)
+            try:
+                return recovery.verify_complete(complete, self.plan)
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                if not (self.out / "latest.pt").exists() and not (self.out / "previous.pt").exists():
+                    raise
         self.out.mkdir(parents=True, exist_ok=True)
-        write_json(self.out / "plan.json", self.plan)
+        plan = self.out / "plan.json"
+        if plan.exists() and sha256_json(read_json(plan)) != self.plan_hash:
+            raise ValueError(f"{plan}: plan hash differs; refusing to resume")
         self.prepare()
         runtime = self.runtime
         self.start()
         start_hash = runtime.policy_hash()
         optimizer = runtime.optimizer(self.plan["lr"])
-        rows, step = [], 0
-        latest = self.out / "latest.pt"
-        meta = read_json(self.out / "latest.json") if (self.out / "latest.json").exists() else None
-        ahead = self.out / "latest.next.json"     # written before latest.pt: a kill between the two keeps the state
-        if latest.exists() and ahead.exists() and (meta is None or sha256_file(latest) != meta["sha256"]):
-            meta = read_json(ahead)
-        if latest.exists() and (meta is None or sha256_file(latest) != meta["sha256"]):
-            for name in ("latest.pt", "latest.json", "latest.next.json", "updates.jsonl"):   # killed between the two writes
-                (self.out / name).unlink(missing_ok=True)
-            meta = None
-        if latest.exists():
-            if meta["plan_hash"] != self.plan_hash:
-                raise ValueError(f"{latest}: plan hash differs; refusing to resume")
-            state = torch.load(latest, map_location="cpu", weights_only=False)
-            lora.load_adapter_state(runtime.model, state["adapter"])
-            optimizer.load_state_dict(state["optimizer"])
-            step = state["step"]
-            if runtime.policy_hash() != meta["policy_hash"]:
-                raise ValueError("policy hash mismatch on resume")
-            rows = read_jsonl(self.out / "updates.jsonl")[:step]
+        rows, step = recovery.restore(self, optimizer)
+        self.guard()
+        write_json(plan, self.plan)
+        if step:
+            write_jsonl(self.out / "updates.jsonl", rows)
         steps = self.plan["steps"]
-        every = int(self.plan.get("checkpoint_every", 25))
+        every = min(25, max(1, int(self.plan.get("checkpoint_every", 25))))
         # progress for status is the update count in the task's own record (self.report); the runtime's per-call
         # sampling reports (GRPO rollouts: done == total on every call) would overwrite it with "all done"
         sampling, runtime.on_batch = runtime.on_batch, None
         try:
-            self._progress(step, len(steps))
-            summary = self._loop(optimizer, rows, step, steps, every, start_hash)
+            self._progress(step, len(steps), saved=bool(step))
+            with recovery.stop_at_boundary() as stopping:
+                summary = self._loop(optimizer, rows, step, steps, every, start_hash, stopping)
         finally:
             runtime.on_batch = sampling
         return summary
 
-    def _loop(self, optimizer, rows, step, steps, every, start_hash):
+    def _loop(self, optimizer, rows, step, steps, every, start_hash, stopping):
         runtime = self.runtime
         complete = self.out / "COMPLETE.json"
+        saved, last, cost = step, time.monotonic(), None
+        snap = int(self.plan.get("snapshot_every") or 0)
         while step < len(steps):
+            if stopping:
+                if step != saved:
+                    self._checkpoint(optimizer, step, rows)
+                raise KeyboardInterrupt(stopping[0])
             began = time.monotonic()
             row = self.step(optimizer, step, steps[step])
             row["step"], row["seconds"] = step, time.monotonic() - began
             rows.append(row)
             step += 1
-            self._progress(step, len(steps))
-            snap = int(self.plan.get("snapshot_every") or 0)
-            if (snap and step % snap == 0 and step < len(steps)) or step % every == 0 or step == len(steps):
-                self.guard()          # never write after another worker took the task over
             if snap and step % snap == 0 and step < len(steps):
-                # always (re)written: after a resume from an earlier checkpoint the redone updates may differ in the
-                # last bits on a GPU, and the snapshot must belong to the trajectory that continues to the end
-                save_adapter(self.out / "snapshots" / f"u{step}.pt", runtime, {"step": step, "plan_hash": self.plan_hash})
-            if step % every == 0 or step == len(steps):
-                write_jsonl(self.out / "updates.jsonl", rows)
-                self._checkpoint(optimizer, step)
+                self.guard()
+                path = self.out / "snapshots" / f"u{step}.pt"
+                self._snapshots[path.name] = save_adapter(path, runtime, {"step": step, "plan_hash": self.plan_hash})
+            interval = float(os.environ.get("SDRL_SAVE_SECONDS", "3600"))
+            due = time.monotonic() - last >= ops.interval(default=interval, save_seconds=cost)
+            if stopping or due or step % every == 0 or step == len(steps):
+                began = time.monotonic()
+                self._checkpoint(optimizer, step, rows)
+                saved, last = step, time.monotonic()
+                cost = last - began
+            try:
+                self._progress(step, len(steps), saved=step == saved)
+            except KeyboardInterrupt:
+                if step != saved:
+                    self._checkpoint(optimizer, step, rows)
+                raise
+            if stopping:
+                if step != saved:
+                    self._checkpoint(optimizer, step, rows)
+                raise KeyboardInterrupt(stopping[0])
         self.guard()
+        recovery.check_rows(rows, step, self.plan)
         write_jsonl(self.out / "updates.jsonl", rows)
         sha = save_adapter(self.out / "adapter.pt", runtime, {"plan_hash": self.plan_hash})
-        snaps = sorted((self.out / "snapshots").glob("u*.pt"), key=lambda q: int(q.stem[1:]))
+        snaps = recovery.snapshots(self.out, self.plan, step)
+        if self._snapshots != {p.name: sha256_file(p) for p in snaps}:
+            raise ValueError("snapshot changed during training")
         summary = {"kind": self.plan["kind"], "updates": len(rows), "plan_hash": self.plan_hash,
-                   "snapshots": [{"step": int(q.stem[1:]), "adapter": str(q), "sha256": sha256_file(q)} for q in snaps],
+                   "updates_sha256": sha256_file(self.out / "updates.jsonl"),
+                   "snapshots": [{"step": int(q.stem[1:]), "adapter": str(q), "sha256": self._snapshots[q.name]} for q in snaps],
                    "start_policy_hash": start_hash, "final_policy_hash": runtime.policy_hash(),
                    "adapter": str(self.out / "adapter.pt"), "adapter_sha256": sha,
                    "train_seconds": sum(r.get("seconds", 0.) for r in rows), **self.summarize(rows)}
+        self.guard()
         write_json(complete, summary)
-        for name in ("latest.pt", "latest.json", "latest.next.json"):
-            (self.out / name).unlink(missing_ok=True)
         return summary
 
     def prepare(self):
@@ -177,24 +192,36 @@ class Run:
     def summarize(self, rows):
         return {}
 
-    def _progress(self, step, total):
+    def _progress(self, step, total, *, saved=False):
         try:
             write_json(self.out / "progress.json", {"stage": "train", "done": step, "total": total, "time": time.time()})
         except OSError:
             pass
         if self.report is not None:   # the record status reads (<task>/progress.json); also stops on a lost lease
-            self.report(stage="train", done=step, total=total)
+            self.report(stage="train", done=step, total=total, saved=saved)
 
-    def _checkpoint(self, optimizer, step):
+    def _checkpoint(self, optimizer, step, rows):
+        self.guard()
+        recovery.check_rows(rows, step, self.plan)
         path = self.out / "latest.pt"
-        tmp = path.with_name("latest.pt.tmp")
-        torch.save({"adapter": lora.adapter_state(self.runtime.model), "optimizer": optimizer.state_dict(),
-                    "step": step}, tmp)
+        tmp = path.with_name(f"latest.{os.getpid()}.tmp")
+        with tmp.open("wb") as stream:
+            torch.save({"adapter": lora.adapter_state(self.runtime.model), "optimizer": optimizer.state_dict(),
+                        "step": step, "plan_hash": self.plan_hash, "history": json.dumps(rows),
+                        "snapshots": self._snapshots}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
         meta = {"step": step, "sha256": sha256_file(tmp), "plan_hash": self.plan_hash,
                 "policy_hash": self.runtime.policy_hash()}
+        self.guard()
+        recovery.retain_previous(self)
+        self.guard()
         write_json(self.out / "latest.next.json", meta)
         tmp.replace(path)
         write_json(self.out / "latest.json", meta)
+        self._validated = ("latest", meta)
+        self.guard()
+        write_jsonl(self.out / "updates.jsonl", rows)
 
     def _finish(self, optimizer):
         params = list(self.runtime.parameters().values())
