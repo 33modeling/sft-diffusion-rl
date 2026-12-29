@@ -448,3 +448,23 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 `configs/prereg.json` holds the sha256 of every registered file (`config_sha256`, the `files_sha256` blocks). After an
 allowed change to one of them record the change and update its hash there (`test_prereg.py`, `test_v10.py`).
 Tests run on the CPU with tiny models; they say nothing about results on H100.
+
+<!-- local-model:begin -->
+## 로컬 모델에 맡겨 볼 일
+
+새 PC에서 Muse Glimmer 30B나 Qwen4-35B-A3B 같은 로컬 모델로 작업할 때 이 목록에서 고른다. 두 모델은 글과 이미지를 읽고 글만 쓴다. 이 저장소에서 돌려 본 기록은 아직 없으니(2026-12-29) 한 번에 한 가지만 맡기고, 위 규칙과 검사로 결과를 확인한다.
+
+- `src/sdrl/diversity.py`의 풀이 다양성 계산에 같은 풀이만 있거나 풀이가 하나인 입력 시험 작성
+- `src/sdrl/status.py`의 상태 화면에서 받지 못한 모델과 실패한 작업이 섞여 보이는 경우 찾기와 `tests/test_status_compact.py` 보강
+- `scripts/short_report.py`의 표 고르기에서 최신 실험 표가 빠지는 보고서를 찾아 `tests/test_short_report.py`에 시험 추가
+- `data/processed/near_duplicates.json`의 문항 쌍을 `data/processed/processed.json` 본문에서 찾아 같은 문제·숫자만 다른 문제·다른 문제로 분류
+- `data/calibration/approaches.json`의 문제별 풀이 방법 목록을 읽고 이름만 다르고 실제로 같은 방법인 항목 표시
+- `docs/DESIGN.md`의 비교 조건 설명과 `src/sdrl/grid.py`의 작업 이름을 대조해 다른 표기 찾기
+- `src/sdrl/resume.py`의 이어하기에서 덜 쓰인 저장 파일을 만났을 때의 시험을 `tests/test_resume.py`에 추가
+
+로컬 모델만으로 안 되는 일:
+
+- GPU에서 도는 풀이 생성, SFT와 GRPO 학습
+- 등록한 판정 모델과 채점 규칙의 변경 판단
+- 실험 결과 해석과 다음 설계 결정
+<!-- local-model:end -->
