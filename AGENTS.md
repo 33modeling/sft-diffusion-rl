@@ -449,6 +449,14 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 allowed change to one of them record the change and update its hash there (`test_prereg.py`, `test_v10.py`).
 Tests run on the CPU with tiny models; they say nothing about results on H100.
 
+<!-- guide-maintenance:begin -->
+## Maintaining this guide
+
+- When the workflow changes, check `scripts/run.sh`, `src/sdrl/__main__.py`. Trace a command from its shell entry to the Python handler. Distinguish code checks from measurements and keep the original run identifiers with exported results.
+- Update the affected paths, generated outputs, verification command and pass criteria here. Record any change to the release procedure.
+- For a new repository, inspect its own code and configuration first. Include a root `AGENTS.md` with its purpose, editable sources, build, checks and release steps in the first commit. Verify the file on the remote branch after pushing.
+<!-- guide-maintenance:end -->
+
 <!-- local-model:begin -->
 ## 로컬 모델에 맡겨 볼 일
 
