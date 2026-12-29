@@ -31,6 +31,8 @@ import subprocess
 import textwrap
 import time
 
+from .h100_recovery import retry_limit
+
 COLOR = False   # set by the CLI only when stdout is a terminal (never in logs, pipes or tests)
 STYLE = {"done": "34", "ok": "32", "run": "1;32", "bad": "1;31", "warn": "33", "dim": "2", "head": "1", "info": "36",
          "left": "1;33", "green": "32", "box": "1"}
@@ -282,7 +284,7 @@ def task_model(ctx, leases=None, *, now=None, log_dir=None):
             r["quiet"] = now - ref if ref else None
             if prog.get("total"):
                 r["frac"] = max(0., min(1., prog.get("done", 0) / prog["total"]))
-        elif f is not None and f.get("count", 0) >= max_failures:
+        elif f is not None and f.get("count", 0) >= retry_limit(f.get("error"), max_failures):
             r["state"] = "person"
             lines = [x.strip() for x in str(f.get("error", "")).splitlines() if x.strip()]
             r["why"] = (f"failed {f.get('count')} times, no more automatic retries · last error: "

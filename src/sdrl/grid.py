@@ -699,7 +699,10 @@ def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=(), closed=(), rec
     best = {}
     seconds = ops.remaining_seconds()
     ctx.time_deferred = False
-    for t in operations.retry_first(tasks, leases):
+    cold_at = None
+    for i, t in enumerate(operations.retry_first(tasks, leases)):
+        if cold_at is not None and (i >= cold_at + 32 or t.get("block") != first_block):
+            break
         if t["gpus"] > gpus or ctx.done(t) or (t["pair"], t["id"]) in skip:
             continue
         if closed and family(t) in closed:
@@ -712,9 +715,12 @@ def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=(), closed=(), rec
         if schedule is None:
             ctx.time_deferred = True
             continue
-        rank = (schedule, family(t) in avoid, (t["pair"], t["id"]) in recent, missing(t), t["gpus"] != gpus)
+        rank = (schedule[0], family(t) in avoid, (t["pair"], t["id"]) in recent, missing(t),
+                t["gpus"] != gpus, schedule[1])
         if not any(rank):
             return t
+        if cold_at is None and rank[-1] and not any(rank[:-1]):
+            cold_at, first_block = i, t.get("block")
         best.setdefault(rank, t)
     return best[min(best)] if best else None
 
@@ -952,7 +958,8 @@ class StallWatch:
     def _loop(self):
         while not self._stop.wait(self.tick):
             quiet = self.quiet()
-            if quiet > self.limit and not self._stop.is_set():
+            self.collective_timeout = operations.communication_stalled(self, sys._current_frames().get(self.main), quiet)
+            if (quiet > self.limit or self.collective_timeout) and not self._stop.is_set():
                 self.fire(quiet)
                 return
 
@@ -961,6 +968,9 @@ class StallWatch:
         stack = "".join(traceback.format_stack(frame)) if frame is not None else ""
         message = (f"no sign of life for {quiet / 60:.0f} min (limit {self.limit / 60:.0f} min); the worker restarts "
                    f"and the task continues from what it saved. Stack of the task thread:\n{stack[-3000:]}")
+        if getattr(self, "collective_timeout", False):
+            message = "distributed collective timeout: " + message
+        operations.record_stall(self.ctx, message)
         self.log(f"STALL {self.t['id']}: {message}")
         if not self.lease.check():      # another worker has the task already: nothing to record or to give back
             self.log(f"LOST  {self.t['id']}: taken over by another worker (not counted as a failure)")

@@ -5,9 +5,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import json
 import math
+import os
 from pathlib import Path
+import threading
+import time
 
-from . import h100_ops as ops
+from . import h100_ops as ops, h100_recovery as rec
 from .util import read_json, sha256_file, sha256_json, write_json
 
 
@@ -29,6 +32,7 @@ def task(ctx, t):
     run = ops.Run(work(ctx), PROJECT, t["id"], gpus=t.get("gpus", 1), code=code, config=config,
                   estimated_seconds=t.get("hours", 0.) * 3600 or None)
     token = _current.set((run, ctx))
+    ctx._ops_run = run
     state, reason = "done", None
     try:
         yield
@@ -44,6 +48,7 @@ def task(ctx, t):
             state = "failed"
         raise
     finally:
+        ctx._ops_run = None
         _current.reset(token)
         try:
             run.finish(state=state, reason=reason)
@@ -64,6 +69,42 @@ def before_save():
         active[1].check_lease()
 
 
+def checkpoint_cost(seconds, size):
+    active = _current.get()
+    if active is not None:
+        active[0].checkpoint_cost(seconds, size)
+
+
+def communication_stalled(watch, frame, quiet):
+    """Count time in one collective, clearing the clock on progress or on leaving that call."""
+    limit = ops._num(os.getenv("H100_COMM_TIMEOUT_SECONDS"), 600)
+    if limit and quiet > 0:
+        while frame is not None:
+            name = frame.f_code.co_name
+            if ("torch/distributed/" in frame.f_code.co_filename.replace("\\", "/")
+                    and name in {"all_reduce", "broadcast", "barrier", "all_gather", "all_gather_into_tensor",
+                                 "reduce_scatter", "reduce_scatter_tensor", "all_to_all_single"}):
+                key = (id(frame), frame.f_lineno)
+                now = time.monotonic()
+                last, began, prior = getattr(watch, "_collective", (None, now, 0))
+                if key != last or quiet < prior:
+                    began = now
+                watch._collective = (key, began, quiet)
+                return quiet >= limit and now - began >= limit
+            frame = frame.f_back
+    watch._collective = (None, 0, 0)
+    return False
+
+
+def record_stall(ctx, message):
+    active = getattr(ctx, "_ops_run", None)
+    if active is not None:
+        # A hung shared store must not hold up the existing worker restart path.
+        writer = threading.Thread(target=active.finish, args=("failed", message), daemon=True)
+        writer.start()
+        writer.join(timeout=1)
+
+
 def retry_first(tasks, leases):
     """A previous failed worker still yields to its peers via left_to_others at claim time."""
     if leases is None or not hasattr(leases, "failed_list"):
@@ -75,23 +116,24 @@ def retry_first(tasks, leases):
 
 def time_rank(ctx, task, seconds):
     """Prefer work likely to finish. A resumable shard can still use a longer allocation in several pieces."""
-    if seconds is None:
-        return 0
-    if seconds <= 60:
+    if seconds is not None and seconds <= 60:
         return None
-    seconds -= 60  # leave room to persist state and release leases
-    estimate = task.get("hours", 0) * 3600
-    if estimate <= seconds:
-        return 0
-    try:
-        p = read_json(ctx.dir(task) / "progress.json")
-        done, total = int(p["done"]), int(p["total"])
-        if 0 < done < total and estimate * (1 - done / total) <= seconds:
-            return 0
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    if task["kind"] in {"grpo", "sft", "gen_sft", "eval", "track", "pilot_gen", "generate", "judge", "v11_tests"}:
-        return 1
+    loaded = tuple(key[1] for key in getattr(ctx, "_runtime", {}) if isinstance(key, tuple) and len(key) > 1)
+    if seconds is None and not loaded:
+        return (0, 0)
+    models = task.get("params", {}).get("models") or ()
+    model = models[0] if models else task.get("params", {}).get("student")
+    estimate = (task.get("hours") or 0) * 3600
+    if seconds is not None:
+        seconds -= 60  # leave room to persist state and release leases
+        p = ops.read(ctx.dir(task) / "progress.json")
+        done, total = ops._num(p.get("done"), 0), ops._num(p.get("total"))
+        if total and 0 < done < total:
+            estimate *= 1 - done / total
+    fit, cold, _ = rec.rank(work(ctx), task["id"], estimate or None, seconds, model=model, loaded=loaded)
+    if fit < 2 or task["kind"] in {"grpo", "sft", "gen_sft", "eval", "track", "pilot_gen", "generate", "judge",
+                                   "v11_tests"}:
+        return fit, cold
     return None
 
 
@@ -188,6 +230,46 @@ def valid_record(folder, record):
     return True
 
 
+def _evidence(ctx, records, issues):
+    for row in records:
+        task = row.get("task") or {}
+        if "id" not in task:
+            continue
+        params, kind = task.get("params", {}), task["kind"]
+        item = dict(id=task["id"], done=row["state"] == "done")
+        for name, field in (("seed", "seed"), ("arm", "condition"), ("model", "student")):
+            if params.get(field) is not None:
+                item[name] = params[field]
+        if item["done"] and kind in {"grpo", "sft", "gen_sft", "eval", "track"}:
+            try:
+                result = ctx.complete(task["id"])
+                if not result:
+                    raise ValueError("missing completion record")
+                item["config"] = result.get("plan_hash") or sha256_json(params)
+                item["outputs"] = {k: result[k] for k in ("adapter_sha256", "rows_sha256", "updates_sha256")
+                                   if result.get(k)}
+                if kind == "grpo":
+                    check_rewards(result)
+                    item["train"] = {r["update"]: r["reward_mean"] for r in result["train_rewards"]}
+                    item["budget"] = int(params.get("updates") or ctx.cfg["grpo"]["updates"])
+                    item["used"] = result["updates"]
+                    if all(k in params for k in ("study", "student", "task", "seed")):
+                        item["group"] = sha256_json([params[k] for k in ("study", "student", "task", "seed")])
+                elif kind == "track":
+                    snapshots = result["snapshots"]
+                    check_rewards(ctx.complete(task["deps"][0]), snapshots)
+                    item["heldout"] = {s["step"]: s["pass@1"] for s in snapshots}
+                    item["outputs"].update({f"u{s['step']}": s["rows_sha256"] for s in snapshots if s.get("rows_sha256")})
+                elif kind == "eval":
+                    item["required"] = ["pass@1", "items", "samples", "responses"]
+                    item["metrics"] = {k: result.get(k) for k in item["required"]}
+                    if result.get("items") and result.get("samples"):
+                        item.update(used=result.get("responses"), budget=result["items"] * result["samples"])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                issues.append(f"{task['id']}: incomplete evidence ({error})")
+        yield item
+
+
 def publish(ctx, model):
     from .status import summary_counts
     records = model["records"]
@@ -196,6 +278,7 @@ def publish(ctx, model):
                     for row in records if row["state"] != "done")
     issues = [f"{row['id']} {row['state']}" for row in records if row["state"] in ("person", "retrying")]
     try:
+        issues.extend(rec.audit(work(ctx), PROJECT, _evidence(ctx, records, issues)))
         ops.publish(work(ctx), PROJECT, n["total"], n["done"], failed=n["failed"], running=n["running"],
                     remaining_gpu_hours=remaining, issues=issues)
     except OSError as error:

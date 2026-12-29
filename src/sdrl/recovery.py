@@ -5,12 +5,36 @@ from contextlib import contextmanager
 import json
 import math
 import os
+import uuid
 import pickle
+import random
 import shutil
 import signal
 import threading
 
 from .util import read_json, read_jsonl, sha256_file, sha256_json, write_json
+
+
+def rng_state():
+    """Store only safe torch-load types. Per-sample Generators still use the registered seeds."""
+    import numpy as np
+    import torch
+    name, keys, at, gaussian, value = np.random.get_state()
+    return {"python": random.getstate(), "numpy": (name, keys.tolist(), at, gaussian, value),
+            "cpu": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else []}
+
+
+def restore_rng(state):
+    import numpy as np
+    import torch
+    if state["cuda"]:
+        if not torch.cuda.is_initialized() or torch.cuda.device_count() != len(state["cuda"]):
+            raise RuntimeError("resume requires the same number of visible CUDA devices")
+        torch.cuda.set_rng_state_all(state["cuda"])
+    torch.set_rng_state(state["cpu"])
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
 
 
 @contextmanager
@@ -40,8 +64,14 @@ def check_rows(rows, step, plan):
     for index, row in enumerate(rows):
         if row["step"] != index:
             raise ValueError("checkpoint update numbers are not consecutive")
+        if any(not math.isfinite(row[key]) for key in ("loss", "gradient_norm", "seconds") if key in row):
+            raise ValueError(f"nonfinite training measurement at update {index + 1}")
         if plan["kind"] == "grpo":
             rewards = row["rewards"]
+            spec = plan["steps"][index]
+            if ("problems" in row and row["problems"] != spec["problems"]
+                    or "cycle" in row and row["cycle"] != spec.get("cycle", 0)):
+                raise ValueError(f"GRPO update {index + 1} belongs to another training batch")
             if (not rewards or len(rewards) != row["responses"]
                     or len(rewards) != len(plan["steps"][index]["problems"]) * plan["group"]
                     or not all(r in (0, 1) for r in rewards)
@@ -134,6 +164,8 @@ def restore(run, optimizer):
                 pickle.UnpicklingError) as error:
             errors.append(f"{slot}: {error}")
             continue
+        if "rng" in state:
+            restore_rng(state["rng"])
         run._validated = (slot, meta)
         run._snapshots = found
         if errors:
@@ -150,7 +182,7 @@ def retain_previous(run):
         return
     meta = run._validated[1]
     src = run.out / "latest.pt"
-    tmp = run.out / f"previous.{os.getpid()}.tmp"
+    tmp = run.out / f"previous.{uuid.uuid4().hex}.tmp"
     try:
         tmp.unlink(missing_ok=True)
         try:

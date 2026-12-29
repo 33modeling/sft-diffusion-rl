@@ -21,6 +21,8 @@ import threading
 import time
 import traceback
 
+from .h100_recovery import io_retry, retry_limit
+
 
 def key_of(t):
     return f"{t['pair']}__{t['id'].replace('/', '~')}"
@@ -228,7 +230,11 @@ class Leases:
         return best
 
     def failed(self, t):
-        return self.failure_count(t) >= self.max_failures
+        try:
+            row = json.loads(io_retry(self.failure_path(t).read_text))
+            return int(row.get("count", 0)) >= retry_limit(row.get("error"), self.max_failures)
+        except (FileNotFoundError, ValueError):
+            return False
 
     def record_failure(self, t, error):
         path = self.failure_path(t)
@@ -264,7 +270,7 @@ class Leases:
                 rec = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            if int(rec.get("count", 0)) < self.max_failures:
+            if int(rec.get("count", 0)) < retry_limit(rec.get("error"), self.max_failures):
                 continue
             code = rec.get("code")
             if self._older(root, code):
@@ -311,7 +317,8 @@ class Leases:
                 rec = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            if int(rec.get("count", 0)) >= self.max_failures and self._older(root, rec.get("code")):
+            if (int(rec.get("count", 0)) >= retry_limit(rec.get("error"), self.max_failures)
+                    and self._older(root, rec.get("code"))):
                 path.unlink(missing_ok=True)
                 removed += 1
         return removed

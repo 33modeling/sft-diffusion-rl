@@ -98,7 +98,8 @@
   "2026-12-22 addition (sft-diffusion-v1.0; no v1.0 task had run): same weights, two decoding modes. Generator nvidia/Nemotron-Labs-Diffusion-8B in AR mode (A1, A2, AP) and diffusion mode (D), Qwen/Qwen3-8B as the other AR family (X). Gate on 200 new pilot problems: H1 (D solves what A2 does not, where A1 fails; exact sign test) or H2 (D adds more approach groups without an A1 solution than A2; paired t under judge 1, same sign under judge 2), Holm over the pair. Students (Qwen/Qwen2.5-1.5B, MATH, 600 GRPO updates, 200 recorded): H3 AD > AA and H4 HI > LO on pass@1, 16 seeds, Holm over the pair; AX, AP, DD, R on 8 seeds recorded. The settings are the new file configs/v10.json; the v1.0 tasks are listed last; nothing of v0.x changes. Details: section v10, docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md.",
   "2026-12-25 change of the v1.0 early stop (sft-diffusion-v1.0 was running): one shard whose first 7 or 8 problems had few finished answers failed its task at the same rows on every try and held everything after it. The unit is now the problem, reference streams and the pool are never stopped for a low share. Hypotheses, conditions, seeds, samples, choice and tests unchanged",
   "2026-12-29 correction of a recorded time (no sampling, choice, condition or test changed): generation_seconds of a shard that was continued after a node stop held the last session only, so the measured GPU-hours in the report were too small. Every saved block now records its rows and seconds (timing.jsonl); a shard with older untimed rows states how many samples its time covers",
-  "2026-12-29 node interruption fix: skip torn UTF-8 records, flush the last batch before scoring, verify each completed adapter evaluation before reusing it. Seeds, sampling settings, gate, comparisons and metrics unchanged. Updated v04 hash for src/sdrl/measure.py."
+  "2026-12-29 node interruption fix: skip torn UTF-8 records, flush the last batch before scoring, verify each completed adapter evaluation before reusing it. Seeds, sampling settings, gate, comparisons and metrics unchanged. Updated v04 hash for src/sdrl/measure.py.",
+  "2026-12-30 interruption safeguards: resume only matching generation shards, check sample coverage, and retry independent inference scores in smaller batches on CUDA OOM. Training batches, Dream draws, rewards, evaluation inputs and seeds unchanged. Updated v04 hashes for runtime.py and measure.py."
  ],
  "near_duplicates_sha256": "03c224a83dbeca709a4d34a38f5786e8565c83305c01bcee488222e0ac46b3e9",
  "planned_diffusion": {
@@ -280,8 +281,8 @@
    "src/sdrl/v04.py": "bf720f0689d357918c4afb8bebecdbac1b47f1d0aee5cb1f53d5d38ee4734b98",
    "src/sdrl/prompts.py": "993ba463b7b72dfb57633b223f28994f7e96e9f9d78750b328dfc201a03b61e3",
    "src/sdrl/dream_compat.py": "de95bc63a670197b4a03d7da2ba4e4dbe09aab371cfe727cab775c8b1c2d70fe",
-   "src/sdrl/runtime.py": "e1541292a81b490f7c00eb679f408473479f3b4f38c01ff62df394cddbec7058",
-   "src/sdrl/measure.py": "541118a5721339436b8ed49f0476e353bbf001d9ff792534e3f2029721bedc68"
+   "src/sdrl/runtime.py": "4dd7d276d09ccb809c4abfaff33d54fe8a49e9d53025be7dea3c091e268c3481",
+   "src/sdrl/measure.py": "5bbb9a9046d7cd6efb6ebe39c798c1362146cd2202ffbd37637211a6292bc805"
   }
  },
  "v05": {

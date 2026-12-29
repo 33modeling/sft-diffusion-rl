@@ -35,6 +35,21 @@ from torch.utils.checkpoint import checkpoint
 from . import lora
 
 
+def _inference_batch(model, operation, size):
+    """Recompute independent scores only. Never replay a backward pass or split a Dream draw."""
+    while True:
+        try:
+            return operation(size)
+        except torch.cuda.OutOfMemoryError:
+            if size <= 1 or torch.is_grad_enabled() or model.training:
+                raise
+        # Release the traceback and any tensors it references before allocating another batch.
+        if torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+        size = max(1, size // 2)
+        print(f"CUDA out of memory scoring independent sequences, retry with micro_batch={size}", flush=True)
+
+
 def _dtype(name):
     return {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}[name]
 
@@ -282,6 +297,9 @@ class ARRuntime(Base):
     def choice_logits(self, prompts, token_ids, *, micro_batch=8):
         """Next-token logits restricted to `token_ids` after each prompt: tensor [len(prompts), len(token_ids)]
         (left-padded micro-batches; the judge)."""
+        return _inference_batch(self.model, lambda n: self._choice_logits(prompts, token_ids, n), micro_batch)
+
+    def _choice_logits(self, prompts, token_ids, micro_batch):
         base = getattr(self.model, self.model.base_model_prefix)
         head = self.model.get_output_embeddings()
         rows = []
@@ -305,7 +323,8 @@ class ARRuntime(Base):
         """Values per pair in input order; micro-batches are formed in length order (each is right-padded to its
         longest sequence, so mixed lengths waste most of the compute) and the results put back."""
         order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
-        values = self._token_values_ordered([pairs[i] for i in order], micro_batch, fn)
+        ordered = [pairs[i] for i in order]
+        values = _inference_batch(self.model, lambda n: self._token_values_ordered(ordered, n, fn), micro_batch)
         out = [None] * len(pairs)
         for i, v in zip(order, values):
             out[i] = v

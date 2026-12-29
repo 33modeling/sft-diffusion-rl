@@ -41,11 +41,20 @@ import json
 import os
 from pathlib import Path
 import time
+import uuid
 
 import torch
 
-from . import h100_ops as ops, lora, recovery
-from .util import read_json, read_jsonl, sha256_file, sha256_json, stable_seed, write_json, write_jsonl
+from . import h100_ops as ops, h100_recovery as rec, lora, operations, recovery, util
+from .util import read_json, read_jsonl, sha256_file, sha256_json, stable_seed
+
+
+def write_json(path, value):
+    return rec.io_retry(lambda: util.write_json(path, value), guard=operations.before_save)
+
+
+def write_jsonl(path, rows):
+    return rec.io_retry(lambda: util.write_jsonl(path, rows), guard=operations.before_save)
 
 
 def gem_token_loss(logits, targets, *, beta=0.7, h="logsigmoid"):
@@ -115,7 +124,7 @@ class Run:
         self.start()
         start_hash = runtime.policy_hash()
         optimizer = runtime.optimizer(self.plan["lr"])
-        rows, step = recovery.restore(self, optimizer)
+        rows, step = rec.io_retry(lambda: recovery.restore(self, optimizer), guard=self.guard)
         self.guard()
         write_json(plan, self.plan)
         if step:
@@ -159,6 +168,7 @@ class Run:
                 self._checkpoint(optimizer, step, rows)
                 saved, last = step, time.monotonic()
                 cost = last - began
+                operations.checkpoint_cost(cost, self._checkpoint_bytes)
             try:
                 self._progress(step, len(steps), saved=step == saved)
             except KeyboardInterrupt:
@@ -204,19 +214,32 @@ class Run:
         self.guard()
         recovery.check_rows(rows, step, self.plan)
         path = self.out / "latest.pt"
-        tmp = path.with_name(f"latest.{os.getpid()}.tmp")
-        with tmp.open("wb") as stream:
-            torch.save({"adapter": lora.adapter_state(self.runtime.model), "optimizer": optimizer.state_dict(),
-                        "step": step, "plan_hash": self.plan_hash, "history": json.dumps(rows),
-                        "snapshots": self._snapshots}, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        meta = {"step": step, "sha256": sha256_file(tmp), "plan_hash": self.plan_hash,
+        tmp = path.with_name(f"latest.{uuid.uuid4().hex}.tmp")
+        payload = {"adapter": lora.adapter_state(self.runtime.model), "optimizer": optimizer.state_dict(),
+                   "step": step, "plan_hash": self.plan_hash, "history": json.dumps(rows),
+                   "snapshots": self._snapshots, "rng": recovery.rng_state()}
+
+        def stage():
+            with tmp.open("wb") as stream:
+                torch.save(payload, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            return sha256_file(tmp), tmp.stat().st_size
+
+        try:
+            digest, self._checkpoint_bytes = rec.io_retry(stage, guard=self.guard)
+            self._publish_checkpoint(tmp, path, step, digest, rows)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _publish_checkpoint(self, tmp, path, step, digest, rows):
+        meta = {"step": step, "sha256": digest, "plan_hash": self.plan_hash,
                 "policy_hash": self.runtime.policy_hash()}
         self.guard()
-        recovery.retain_previous(self)
+        rec.io_retry(lambda: recovery.retain_previous(self), guard=self.guard)
         self.guard()
         write_json(self.out / "latest.next.json", meta)
+        self.guard()
         tmp.replace(path)
         write_json(self.out / "latest.json", meta)
         self._validated = ("latest", meta)
@@ -379,6 +402,8 @@ class GRPORun(Run):
                 owners.append(pid)
         samples = runtime.sample(prompts, seeds, max_new=plan["max_new"], temperature=plan["temperature"],
                                  top_p=plan.get("top_p", 1.0), batch_seqs=int(plan.get("sample_batch", 64)))
+        if len(samples) != len(prompts):
+            raise ValueError("GRPO did not return one response for every scheduled prompt and seed")
         texts = [runtime.decode(s["response_ids"]) for s in samples]
         rewards = [float(self.score(t, self.problems[pid]["gold"])["correct"]) for t, pid in zip(texts, owners)]
         adv = group_advantages(rewards, g)
@@ -391,8 +416,10 @@ class GRPORun(Run):
             if plan.get("kl_beta", 0) > 0 and use:
                 current = lora.adapter_state(runtime.model)
                 lora.load_adapter_state(runtime.model, self.ref_state)
-                ref = dict(zip(use, runtime.token_logprobs([(prompts[i], responses[i]) for i in use], micro_batch=lb)))
-                lora.load_adapter_state(runtime.model, current)
+                try:
+                    ref = dict(zip(use, runtime.token_logprobs([(prompts[i], responses[i]) for i in use], micro_batch=lb)))
+                finally:
+                    lora.load_adapter_state(runtime.model, current)
         order = sorted(range(len(samples)), key=lambda i: stable_seed(plan["seed"], "minibatch", index, i))
         m = max(1, int(plan.get("minibatches", 1)))
         size = -(-len(order) // m)

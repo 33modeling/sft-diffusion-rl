@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 import time
 
-from . import diversity
+from . import diversity, operations
 from .resume import append, ar_sample, dream_chunks, policy, read_lines
 from .scoring import score, verified, verified_body
 from .util import mean, read_json, sha256_file, sha256_json, stable_seed, write_json
@@ -106,9 +106,24 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
     out_dir = Path(out_dir)
     partial = out_dir / "partial.jsonl"
     chunks = out_dir / "chunks.jsonl"
+    problem_ids = {p["id"] for p in problems}
+    if len(problem_ids) != len(problems) or not problem_ids or n < 1:
+        raise ValueError("generation needs unique problems and a positive sample count")
+    key = sha256_json([generator, task, gen_seed, n, max_new, settings, block, problems, policy(runtime)])
+    manifest = out_dir / "partial.identity.json"
+    if partial.exists() and manifest.exists() and read_json(manifest).get("key") != key:
+        raise ValueError("saved responses belong to a different generator, seed, policy or problem set")
     done = {}
     for row in read_lines(partial):
-        done.setdefault(row["pid"], {})[row["j"]] = row
+        if (not isinstance(row, dict) or row.get("pid") not in problem_ids
+                or type(row.get("j")) is not int or not 0 <= row["j"] < n):
+            raise ValueError("saved response is outside the scheduled shard")
+        group = done.setdefault(row["pid"], {})
+        if row["j"] in group and group[row["j"]] != row:
+            raise ValueError("conflicting responses for the same problem and sample")
+        group[row["j"]] = row
+    operations.before_save()
+    write_json(manifest, {"key": key})
     infill = bool(settings.get("infill"))
     sequential = settings.get("prompt", "standard") == "different"
     strategic = settings.get("prompt", "standard") == "strategy"   # v0.4: sample j gets STRATEGIES[j mod 8]
@@ -151,6 +166,11 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
             report(stage="sampling", done=sum(len(v) for v in done.values()), total=total)
 
     if sequential:
+        # A later sample's prompt includes earlier answers. Recreate the suffix after a torn row.
+        for group in done.values():
+            gap = next((j for j in range(n) if j not in group), n)
+            for j in range(gap, n):
+                group.pop(j, None)
         for j in range(n):
             todo = [(p, j) for p in problems if j not in done.get(p["id"], {})]
             size = block or max(1, int(settings.get("batch", 32))) * 4
@@ -249,6 +269,8 @@ def _saved_evaluation(path, key, rows, summary):
 def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, temperature, top_p, max_new,
              out_dir, batch_seqs=64, embedder=None, n=3, near_duplicate=0.1, meta=None, auc_k=64, heldout=None,
              rows_name="eval.rows.jsonl.gz", summary_name="eval.json"):
+    if len({p["id"] for p in problems}) != len(problems) or not problems or samples < 1:
+        raise ValueError("evaluation needs unique problems and a positive sample count")
     prompts, seeds, owners, inputs = [], [], [], []
     for p in problems:
         ids = runtime.prompt_ids(p)
@@ -315,7 +337,9 @@ def reuse_rows(rows, ids, *, samples, pass1_samples, out_dir, rows_name, summary
     for r in rows:
         if r["j"] < samples:
             by.setdefault(r["id"], []).append(r)
-    missing = [i for i in ids if len(by.get(i, [])) != samples]
+    if len(ids) != len(set(ids)) or not ids or samples < 1:
+        raise ValueError("tracking needs unique problems and a positive sample count")
+    missing = [i for i in ids if sorted(r["j"] for r in by.get(i, [])) != list(range(samples))]
     if missing:
         raise ValueError(f"evaluation rows lack {len(missing)} tracking problem(s) / samples, e.g. {missing[:3]}")
     picked = [r for i in ids for r in sorted(by[i], key=lambda r: r["j"])]

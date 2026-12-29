@@ -14,6 +14,8 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 
+from . import h100_recovery as recovery
+
 _STARTED = time.time()
 
 
@@ -118,6 +120,7 @@ def cause(reason):
     for category, keys in (
         ("out_of_memory", ("outofmemory", "out of memory", "memoryerror", "oom-kill", "oom_kill")),
         ("disk_full", ("no space left", "disk quota exceeded", "lowdisk")),
+        ("collective_timeout", ("watchdog caught collective", "nccl timeout", "worknccl", "collective timeout")),
         ("time_limit", ("time limit", "timelimit", "walltime", "deadline exceeded")),
         ("gpu_fault", ("xid", "uncorrectable ecc", "gpu fault", "gpu has fallen", "gpucheckerror")),
         ("lease_lost", ("leaselost", "lease lost")),
@@ -152,6 +155,7 @@ def _gpu_util(count):
 class Run:
     def __init__(self, work, project, task_id, gpus=1, config=None, code=None, estimated_seconds=None):
         now = time.time()
+        self.work = Path(work)
         task = str(task_id)
         key = _digest([project, task])
         folder = Path(work) / ".h100-ops" / "attempts" / key[:2] / key
@@ -162,7 +166,8 @@ class Run:
         self.worker_path = Path(work) / ".h100-ops" / "workers" / (worker + ".json")
         last = read(self.worker_path)
         self.cost = {k: _num(last.get(k), 0.) for k in
-                     ("completed", "useful_hours", "retry_hours", "repeat_hours", "estimated_hours")}
+                     ("completed", "useful_hours", "retry_hours", "repeat_hours", "estimated_hours",
+                      "expected_hours", "sample_hours", "save_count", "save_time", "save_bytes")}
         self.closed = threading.Event()
         self.lock = threading.Lock()
         self.last_write = now
@@ -190,6 +195,8 @@ class Run:
         if prev and prev.get("state") not in ("done", "skipped") and "config" not in changed:
             restarts = 1 + (0 if prev.get("growth") else int(_num(prev.get("restarts"), 0)))
         self.row = dict(project=project, task=task, host=socket.gethostname(), pid=os.getpid(),
+                        environment=recovery.environment(), environment_changed=recovery.changes(
+                            prev.get("environment"), recovery.environment()),
                         config=fingerprint, code=revision, changed=changed, state="running",
                         started=now, progress_at=now, gpus=int(gpus), restarts=restarts,
                         prior_unclosed=prev.get("state") == "running", high=self.high,
@@ -215,11 +222,21 @@ class Run:
         if r["state"] == "done":
             totals["completed"] += 1
             totals["useful_hours"] += r["elapsed"] * r["gpus"] / 3600
+            if r["estimated_seconds"] and not (r["restarts"] or r["prior_unclosed"]) and r["elapsed"] >= 1:
+                totals["expected_hours"] += r["estimated_seconds"] * r["gpus"] / 3600
+                totals["sample_hours"] += r["elapsed"] * r["gpus"] / 3600
         elif r["state"] in ("failed", "stopped", "lost"):
             # Only the unsaved suffix is at risk. Never treat all interrupted work as wasted.
             totals["retry_hours"] += min(r["elapsed"], max(0., now - r.get("saved_at", r["started"]))) * r["gpus"] / 3600
         _write(self.worker_path, {**totals, "last": {k: v for k, v in r.items() if k != "high"}})
         return True
+
+    def checkpoint_cost(self, seconds, size):
+        with self.lock:
+            if not self.closed.is_set():
+                self.cost["save_count"] += 1
+                self.cost["save_time"] += _num(seconds, 0)
+                self.cost["save_bytes"] += _num(size, 0)
 
     def _monitor(self):
         while not self.closed.wait(self.period):
@@ -297,11 +314,13 @@ class Run:
             self.row.update(state=state, ended=now,
                             cause=cause(reason) if state not in ("done", "skipped") else None)
             self._flush(now)
+            recovery.observe_speed(self.work, self.row)
 
 
-def publish(work, project, total, done, *, failed=0, running=0, remaining_gpu_hours=None, issues=()):
+def publish(work, project, total, done, *, failed=0, running=0, remaining_gpu_hours=None, issues=(),
+            calibrated=False):
     issues = list(issues)
-    row = dict(project=project, generated=time.time(), total=int(total), done=int(done),
+    row = dict(project=project, generated=time.time(), total=int(total), done=int(done), calibrated=calibrated,
                failed=int(failed), running=int(running), issues=[str(s)[:180] for s in issues[:20]],
                issue_count=len(issues), remaining_gpu_hours=_num(remaining_gpu_hours),
                complete=bool(total > 0 and done == total and not failed and not running and not issues))
@@ -331,6 +350,7 @@ def _plain(s):
 
 def _workers(work, now):
     result = dict(active=0, completed=0, useful_hours=0., retry_hours=0.,
+                  expected_hours=0., sample_hours=0., save_count=0, save_time=0., save_bytes=0,
                   repeat_hours=0., estimated_hours=0., alerts=[], observed=0, stale=0)
     try:
         paths = list((work / ".h100-ops" / "workers").glob("*.json"))
@@ -343,7 +363,8 @@ def _workers(work, now):
             result["alerts"].append("unreadable worker record")
             continue
         result["observed"] += 1
-        for k in ("completed", "useful_hours", "retry_hours", "repeat_hours", "estimated_hours"):
+        for k in ("completed", "useful_hours", "retry_hours", "repeat_hours", "estimated_hours",
+                  "expected_hours", "sample_hours", "save_count", "save_time", "save_bytes"):
             result[k] += _num(totals.get(k), 0)
         tags = []
         if r.get("state") == "running":
@@ -360,6 +381,8 @@ def _workers(work, now):
             tags.append(_plain(r["cause"]))
         if r.get("changed"):
             tags.append("configuration/code changed")
+        if r.get("environment_changed"):
+            tags.append("environment changed " + _plain(",".join(map(str, r["environment_changed"]))))
         if tags:
             result["alerts"].append(f"{_plain(r.get('task'))}: " + ", ".join(tags))
     return result
@@ -387,21 +410,40 @@ def fleet(work):
         recent = age is not None and age <= 3600
         status = f"{row['done']}/{row['total']}" if valid else "unverified"
         eta = "-"
+        forecast = None
         if recent and row.get("complete") and not active:
             status += " complete"
         elif recent and active and row["total"] > row["done"]:
             remaining = _num(row.get("remaining_gpu_hours"))
             useful, count = stats["useful_hours"], stats["completed"]
+            if remaining and not row.get("calibrated") and stats["expected_hours"] and stats["sample_hours"]:
+                remaining *= max(.2, min(5., stats["sample_hours"] / stats["expected_hours"]))
             if not remaining and count and useful:
                 remaining = useful * (row["total"] - row["done"]) / count
             if remaining:
                 factor = 1 + stats["retry_hours"] / useful if useful else 1.
-                eta = f"~{remaining * factor / active:.2f}h"
+                forecast = remaining * factor
+                eta = f"~{forecast / active:.2f}h"
         repeat = f"{stats['repeat_hours']:.3f}" if stats["observed"] else "-"
         if stats["estimated_hours"]:
             repeat += f" + ~{stats['estimated_hours']:.3f}"
         stamp = (f"{int(age // 60)}m" + ("" if recent else " old")) if valid else "-"
         lines.append(f"{label}: {status} | {active if stats['observed'] else '-'} | {eta} | {repeat} | {stamp}")
+        if stats["observed"]:
+            detail = (f"  GPU-h: successful attempts {stats['useful_hours']:.3f},"
+                      f" unsaved at stop ~{stats['retry_hours']:.3f}")
+            if forecast is not None:
+                detail += f", remaining ~{forecast:.2f}"
+                rate = _num(os.getenv("H100_USD_PER_GPU_HOUR"))
+                if rate is not None:
+                    detail += f" (~USD {rate * forecast:.2f})"
+            lines.append(detail)
+        if stats["save_count"]:
+            lines.append(f"  checkpoints: {int(stats['save_count'])} writes,"
+                         f" {stats['save_time']:.1f}s, {stats['save_bytes'] / 2**30:.3f} GiB")
+        review = read(folder / ".h100-ops" / "review.json")
+        if review.get("count") and isinstance(review.get("examples"), list):
+            lines.extend("  review: " + _plain(s) for s in review["examples"][:2])
         if valid and (row["failed"] or row["issue_count"]):
             lines.append(f"  failed={row['failed']} issues={row['issue_count']}")
             if isinstance(row.get("issues"), list):
