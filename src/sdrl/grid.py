@@ -671,21 +671,32 @@ def next_task(ctx, tasks, leases=None, skip=(), gpus=1, avoid=(), closed=(), rec
                 have[n] = models.have(n, pins.get(n))
         return not all(have[n] for n in names)
 
+    # A stopped prerequisite can block thousands of tasks. Read a missing prerequisite
+    # once per scan and avoid polling their lease/failure files until they can run.
+    waiting = set()
+
+    def ready(dep):
+        if dep in waiting:
+            return False
+        if ctx.complete(dep) is not None:
+            return True
+        waiting.add(dep)
+        return False
+
     best = {}
     for t in tasks:
         if t["gpus"] > gpus or ctx.done(t) or (t["pair"], t["id"]) in skip:
             continue
         if closed and family(t) in closed:
             continue
-        if leases is not None and (leases.failed(t) or leases.held(t)):
+        if not all(ready(d) for d in t["deps"]):
             continue
-        if all(ctx.complete(d) is not None for d in t["deps"]):
-            if leases is not None and leases.left_to_others(t):
-                continue
-            rank = (family(t) in avoid, (t["pair"], t["id"]) in recent, missing(t), t["gpus"] != gpus)
-            if not any(rank):
-                return t
-            best.setdefault(rank, t)
+        if leases is not None and (leases.failed(t) or leases.held(t) or leases.left_to_others(t)):
+            continue
+        rank = (family(t) in avoid, (t["pair"], t["id"]) in recent, missing(t), t["gpus"] != gpus)
+        if not any(rank):
+            return t
+        best.setdefault(rank, t)
     return best[min(best)] if best else None
 
 

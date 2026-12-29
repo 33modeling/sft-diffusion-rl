@@ -1,6 +1,10 @@
 """A task killed part-way continues from what it saved and gives the rows of a run that was never killed."""
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 
 import pytest
 
@@ -175,17 +179,21 @@ def test_kill_between_checkpoint_and_its_record_keeps_the_state(tmp_path):
     assert a < b < c
 
 
-def test_rows_are_written_once_per_interval_and_at_a_stop(tmp_path, monkeypatch):
+def test_batches_visible_immediately_and_synced_once_per_interval_and_at_a_stop(tmp_path, monkeypatch):
     from sdrl import resume
-    now = [0.]
+    now, syncs = [0.], []
+    monkeypatch.delenv("SDRL_SAVE_SECONDS", raising=False)
     monkeypatch.setattr(resume.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(resume.os, "fsync", lambda fd: syncs.append(now[0]))
     path = tmp_path / "x.jsonl"
     saver = resume.Saver(path)
-    for k in range(9):                       # a row every 10 minutes: one save after an hour
+    for k in range(9):                       # a row every 10 minutes: one fsync after an hour
         now[0] += 600
         saver.add([{"k": k}])
-        assert len(resume.read_lines(path)) == (6 if k >= 5 else 0)
+        assert len(resume.read_lines(path)) == k + 1
+        assert syncs == ([3600.] if k >= 5 else [])
     saver.close()
+    assert syncs == [3600., 5400.]
     assert [r["k"] for r in resume.read_lines(path)] == list(range(9))
 
 
@@ -209,6 +217,62 @@ class _EvalRuntime:
 
     def decode(self, ids):
         return "\\boxed{" + str(ids[0]) + "}"
+
+
+def test_process_killed_before_first_sync_keeps_the_previous_batch(tmp_path):
+    from sdrl import resume
+    path = tmp_path / "eval.partial.jsonl"
+    script = """
+import os, signal, sys
+from sdrl.resume import ar_sample
+class Draw:
+    def policy_hash(self):
+        return "a"
+    def sample(self, prompts, seeds, **kwargs):
+        if seeds[0] == 3:
+            os.kill(os.getpid(), signal.SIGKILL)
+        return [{"response_ids": [s], "finished": True} for s in seeds]
+ar_sample(Draw(), [[1], [2], [3], [4]], [1, 2, 3, 4], path=sys.argv[1], batch_seqs=2)
+"""
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), SDRL_SAVE_SECONDS="3600")
+    child = subprocess.run([sys.executable, "-c", script, str(path)], env=env, timeout=10)
+    assert child.returncode == -signal.SIGKILL and len(resume.read_lines(path)) == 2
+    rt = _EvalRuntime()
+    out = resume.ar_sample(rt, [[1], [2], [3], [4]], [1, 2, 3, 4], path=path, batch_seqs=2)
+    assert [row["response_ids"] for row in out] == [[1], [2], [3], [4]]
+    assert rt.draws == [3, 4] and len(resume.read_lines(path)) == 4
+
+
+def test_dream_restart_after_generation_before_scoring(tiny, tmp_path, monkeypatch):
+    from sdrl import measure, resume
+    rt = dream(tiny, tmp_path)
+    reference = shard(rt, tmp_path / "reference", block=8)
+    root = tmp_path / "stopped"
+    with monkeypatch.context() as patch:
+        def stop(*args):
+            raise KeyboardInterrupt("after generation")
+        patch.setattr(measure, "sample_row", stop)
+        with pytest.raises(KeyboardInterrupt):
+            shard(rt, root, block=8)
+    assert len(resume.read_lines(root / "chunks.jsonl")) == 3
+    def fail(*args):
+        pytest.fail("completed Dream batch was generated again")
+    monkeypatch.setattr(type(rt), "_sample_chunk", fail)
+    assert shard(rt, root, block=8) == reference
+    assert not (root / "chunks.jsonl").exists()
+
+
+def test_failed_fsync_does_not_duplicate_the_final_batch(tmp_path, monkeypatch):
+    from sdrl import resume
+    path = tmp_path / "rows.jsonl"
+    def fail(fd):
+        raise OSError("volume unavailable")
+    with monkeypatch.context() as patch:
+        patch.setenv("SDRL_SAVE_SECONDS", "0")
+        patch.setattr(resume.os, "fsync", fail)
+        with pytest.raises(OSError, match="volume unavailable"):
+            resume.ar_sample(_EvalRuntime(), [[1], [2]], [1, 2], path=path, batch_seqs=2)
+    assert len(resume.read_lines(path)) == 2
 
 
 def test_shutdown_while_scoring_saves_the_last_sampling_batch(tmp_path, monkeypatch):

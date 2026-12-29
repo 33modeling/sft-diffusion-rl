@@ -1,7 +1,7 @@
 """Sampling that continues after a kill (nodes live about 3 to 9 hours).
 
 ar_sample: an autoregressive sampling call (evaluations) runs batch by batch in the runtime's own order (prompts by
-length) and saves the finished batches about once an hour; a restarted task generates only the rows that are not there. Every
+length) and flushes each finished batch; a restarted task generates only the rows that are not there. Every
 row draws with its own generator, so its draw does not depend on when the other rows were generated.
 
 dream_chunks: Dream seeds a batch from its first row, so the batches of a call must not change. The whole call is
@@ -21,7 +21,7 @@ from .util import sha256_json
 
 
 def save_seconds():
-    """Least time between two saves (one hour; a stop signal saves at once)."""
+    """Interval between fsync calls. A normal exit or stop signal also syncs the last batch."""
     return float(os.environ.get("SDRL_SAVE_SECONDS", "3600"))
 
 
@@ -40,7 +40,7 @@ def read_lines(path):
     return rows
 
 
-def append(path, rows):
+def _open_log(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     torn = False
@@ -48,31 +48,44 @@ def append(path, rows):
         with open(path, "rb") as handle:
             handle.seek(-1, os.SEEK_END)
             torn = handle.read(1) != b"\n"
-    with open(path, "a", encoding="utf-8") as handle:
-        if torn:
-            handle.write("\n")
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-        handle.flush()
+    handle = open(path, "a", encoding="utf-8")
+    if torn:
+        handle.write("\n")
+    return handle
+
+
+def _write_batch(handle, rows):
+    for row in rows:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    handle.flush()
+
+
+def append(path, rows):
+    with _open_log(path) as handle:
+        _write_batch(handle, rows)
         os.fsync(handle.fileno())
 
 
 class Saver:
-    """Keeps finished rows in memory and appends them to `path` once save_seconds() have passed; close() writes the
-    rest (called when the sampling is interrupted)."""
+    """Flush each batch out of Python before starting the next one. A process kill skips finally.
+    Retain the existing fsync cadence for shared storage and sync before handing over to scoring."""
 
     def __init__(self, path):
-        self.path, self.rows, self.last = path, [], time.monotonic()
+        self.path, self.handle, self.last = path, None, time.monotonic()
 
     def add(self, rows):
-        self.rows += rows
+        if self.handle is None:
+            self.handle = _open_log(self.path)
+        _write_batch(self.handle, rows)
         if time.monotonic() - self.last >= save_seconds():
             self.close()
 
     def close(self):
-        if self.rows:
-            append(self.path, self.rows)
-            self.rows = []
+        if self.handle is not None:
+            with self.handle as handle:
+                self.handle = None
+                handle.flush()
+                os.fsync(handle.fileno())
         self.last = time.monotonic()
 
 
@@ -82,7 +95,7 @@ def policy(runtime):
 
 
 def ar_sample(runtime, prompts, seeds, *, path, batch_seqs, **settings):
-    """runtime.sample(prompts, seeds, batch_seqs=..., **settings), saved in `path` about once an hour. The caller removes the
+    """runtime.sample(prompts, seeds, batch_seqs=..., **settings), saved by batch. The caller removes the
     file once its own result is written."""
     base = sha256_json({"settings": settings, "policy": policy(runtime)})
     keys = [sha256_json([base, list(map(int, p)), int(s)]) for p, s in zip(prompts, seeds)]
@@ -121,7 +134,7 @@ def ar_sample(runtime, prompts, seeds, *, path, batch_seqs, **settings):
 
 @contextmanager
 def dream_chunks(runtime, path):
-    """Inside: every DreamRuntime batch (_sample_chunk) is kept for `path` (saved about once an hour), or read from it
+    """Inside: every DreamRuntime batch (_sample_chunk) is kept for `path`, or read from it
     when it is there. Yields {"seconds": sampling time of the batches that were read, as measured when drawn}."""
     kept = {"seconds": 0.}
     original = getattr(runtime, "_sample_chunk", None)
@@ -146,7 +159,7 @@ def dream_chunks(runtime, path):
                            "rows": [[list(map(int, prompts[i])), int(seeds[i]),
                                      None if suffixes is None else list(map(int, suffixes[i]))] for i in index]})
         rows = stored.get(key)
-        if rows is None:
+        if not isinstance(rows, list) or len(rows) != len(index) or not all(isinstance(r, dict) for r in rows):
             began = time.monotonic()
             original(index, prompts, seeds, suffixes, settings, max_new, out)
             stored[key] = [out[i] for i in index]
@@ -159,11 +172,9 @@ def dream_chunks(runtime, path):
     saver = Saver(path)
     try:
         yield kept
-    except BaseException:
-        saver.close()
-        raise
     finally:
         if own:
             target._sample_chunk = original
         else:
             del target._sample_chunk
+        saver.close()

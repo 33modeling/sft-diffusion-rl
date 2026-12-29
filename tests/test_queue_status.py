@@ -127,6 +127,29 @@ def test_workers_share_the_queue_and_status_screen(ctx):
     other.beat_worker("stopped")
 
 
+def test_blocked_work_skips_lease_io_and_rechecks_on_the_next_scan(ctx, monkeypatch):
+    from sdrl.grid import next_task
+    from sdrl.lease import Leases
+    from sdrl.util import write_json
+    queue = [dict(pair="sdrl", id=f"sample/{i}", kind="gen", params={}, gpus=1, deps=["data/math"])
+             for i in range(100)]
+    leases, reads, checked = Leases(ctx.runs), [], []
+    complete = ctx.complete
+    def lookup(dep):
+        reads.append(dep)
+        return complete(dep)
+    def failed(task):
+        checked.append(task["id"])
+        return task["id"] == "sample/0"
+    monkeypatch.setattr(ctx, "complete", lookup)
+    monkeypatch.setattr(leases, "failed", failed)
+    assert next_task(ctx, queue, leases) is None
+    assert reads == ["data/math"] and not checked
+    write_json(ctx.runs / "sdrl/data/math/COMPLETE.json", {"done": True})
+    assert next_task(ctx, queue, leases)["id"] == "sample/1"
+    assert checked == ["sample/0", "sample/1"]
+
+
 def test_waiting_worker_does_not_hang_on_stopped_tasks(ctx):
     from sdrl.grid import build_queue, run_queue
     from sdrl.lease import Leases
