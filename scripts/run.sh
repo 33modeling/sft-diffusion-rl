@@ -255,7 +255,23 @@ run_workers() {
   two=$("$py" -c "from sdrl.grid import Context, load_config, build_queue
 c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) for t in build_queue(c)))") || return $?
   pairs=${PAIRS:-$([ "$two" -gt 0 ] && echo 1 || echo 0)}
-  read -r -a all <<< "$(gpus)"
+  if declare -F good_gpus >/dev/null; then
+    read -r -a all <<< "$(gpus)"   # the native launcher screens free devices below
+  else
+    local probe_fd probe_pid probe_rc=0 selected
+    exec {probe_fd}< <(exec "$py" "$REPO/scripts/h100/preflight.py" "$pairs" "${GPUS:-}")
+    probe_pid=$!
+    trap 'kill -TERM "$probe_pid" 2>/dev/null || true; stop_workers' INT TERM
+    wait "$probe_pid" || probe_rc=$?
+    trap - INT TERM
+    read -r -a selected <&"$probe_fd" || selected=()
+    exec {probe_fd}<&-
+    if [ "$probe_rc" -eq 6 ]; then return 0; fi
+    if [ "$probe_rc" -ne 0 ]; then return "$probe_rc"; fi
+    if [ "${#selected[@]}" -lt 2 ]; then log "GPU check returned no worker slots" >&2; return 1; fi
+    pairs=${selected[0]}
+    all=("${selected[@]:1}")
+  fi
   if [ "${#all[@]}" -eq 0 ]; then
     log "no GPUs detected, no workers started" >&2
     return 1

@@ -59,6 +59,7 @@ def test_worker_exit_and_unfinished_queue_survive_report(tmp_path):
     py.write_text("""#!/bin/bash
 case " $* " in
   *" -c "*"build_queue"*) echo 0 ;;
+  *"/h100/preflight.py "*) echo "0 0" ;;
   *" queue worker --wait "*) exit "$TEST_WORKER" ;;
   *" queue status --require-complete "*) echo "status checked"; exit "$TEST_QUEUE" ;;
   *" report --out "*) echo "== status" > "${!#}" ;;
