@@ -28,14 +28,15 @@ def save_seconds():
 def read_lines(path):
     rows = []
     try:
-        text = Path(path).read_text()
-    except OSError:
+        handle = Path(path).open("rb")
+    except FileNotFoundError:
         return rows
-    for line in text.splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue      # a line cut by a kill
+    with handle:
+        for line in handle:
+            try:
+                rows.append(json.loads(line.decode("utf-8")))
+            except ValueError:
+                continue      # a torn JSON record, including a cut inside a UTF-8 code point
     return rows
 
 
@@ -47,8 +48,11 @@ def append(path, rows):
         with open(path, "rb") as handle:
             handle.seek(-1, os.SEEK_END)
             torn = handle.read(1) != b"\n"
-    with open(path, "a") as handle:
-        handle.write(("\n" if torn else "") + "".join(json.dumps(r) + "\n" for r in rows))
+    with open(path, "a", encoding="utf-8") as handle:
+        if torn:
+            handle.write("\n")
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -100,16 +104,18 @@ def ar_sample(runtime, prompts, seeds, *, path, batch_seqs, **settings):
                 runtime.on_batch = lambda d, total, done=done: report(done + d, len(out))
             got = runtime.sample([prompts[i] for i in left], [seeds[i] for i in left], batch_seqs=batch_seqs,
                                  **settings)
+            if len(got) != len(left):
+                raise ValueError(f"sampling returned {len(got)} rows for {len(left)} prompts")
             saver.add([{"key": keys[i], "out": o} for i, o in zip(left, got)])
             for i, o in zip(left, got):
                 out[i] = o
             done += len(left)
-    except BaseException:
-        saver.close()
-        raise
     finally:
         if report is not None:
             runtime.on_batch = report
+        # A stop can also arrive in scoring, embedding, or held-out loss. Keep the final
+        # batch until the caller has committed both rows and summary.
+        saver.close()
     return out
 
 

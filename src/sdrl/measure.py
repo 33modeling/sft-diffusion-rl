@@ -22,9 +22,9 @@ from pathlib import Path
 import time
 
 from . import diversity
-from .resume import append, ar_sample, dream_chunks, read_lines
+from .resume import append, ar_sample, dream_chunks, policy, read_lines
 from .scoring import score, verified, verified_body
-from .util import mean, stable_seed, write_json
+from .util import mean, read_json, sha256_file, sha256_json, stable_seed, write_json
 
 
 # ---------------------------------------------------------------- rows
@@ -107,14 +107,8 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
     partial = out_dir / "partial.jsonl"
     chunks = out_dir / "chunks.jsonl"
     done = {}
-    if partial.exists():
-        for line in partial.read_text().splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue   # a line cut by a kill
-            done.setdefault(row["pid"], {})[row["j"]] = row
-    torn = [partial.exists() and not partial.read_text().endswith("\n") and partial.stat().st_size > 0]
+    for row in read_lines(partial):
+        done.setdefault(row["pid"], {})[row["j"]] = row
     infill = bool(settings.get("infill"))
     sequential = settings.get("prompt", "standard") == "different"
     strategic = settings.get("prompt", "standard") == "strategy"   # v0.4: sample j gets STRATEGIES[j mod 8]
@@ -145,15 +139,10 @@ def generate_shard(runtime, problems, *, generator, task, gen_seed, n, max_new, 
             restored = kept["seconds"]
         else:
             outs = _sample(runtime, prompts, seeds, settings, max_new, suffixes if infill else None)
+        if len(outs) != len(todo):
+            raise ValueError(f"generation returned {len(outs)} rows for {len(todo)} prompts")
         rows = [sample_row(runtime, p, j, o, task, infill) for (p, j), o in zip(todo, outs)]
-        with open(partial, "a") as handle:
-            if torn[0]:                           # a line cut by a kill: the next row starts on its own line
-                handle.write("\n")
-                torn[0] = False
-            for r in rows:
-                handle.write(json.dumps(r, ensure_ascii=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        append(partial, rows)
         append(out_dir / TIMING, [{"rows": len(rows), "seconds": time.monotonic() - began + restored}])
         chunks.unlink(missing_ok=True)            # the rows of the block are in partial.jsonl now
         for r in rows:
@@ -245,18 +234,44 @@ def select(problems, rows_by_gen, *, k, n=3, reference_key="solution"):
 
 
 # ---------------------------------------------------------------- evaluation
+def _saved_evaluation(path, key, rows, summary):
+    """A finished evaluation can precede the queue marker, e.g. the first of three v1.1 test sets."""
+    try:
+        record = read_json(path)
+        if (isinstance(record, dict) and record.get("key") == key
+                and record.get("summary") == sha256_file(summary) and record.get("rows") == sha256_file(rows)):
+            return read_json(summary)
+    except (FileNotFoundError, ValueError):
+        pass  # legacy, interrupted or damaged record: try the partial responses instead
+    return None
+
+
 def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, temperature, top_p, max_new,
              out_dir, batch_seqs=64, embedder=None, n=3, near_duplicate=0.1, meta=None, auc_k=64, heldout=None,
              rows_name="eval.rows.jsonl.gz", summary_name="eval.json"):
-    prompts, seeds, owners = [], [], []
+    prompts, seeds, owners, inputs = [], [], [], []
     for p in problems:
         ids = runtime.prompt_ids(p)
+        inputs.append((p["id"], p["gold"], list(map(int, ids))))
         for j in range(samples):
             prompts.append(ids)
             seeds.append(stable_seed(eval_seed, "eval", set_name, p["id"], j))
             owners.append((p, j))
+    out_dir = Path(out_dir)
+    partial = out_dir / f"{summary_name}.partial.jsonl"
+    record = out_dir / f"{summary_name}.resume.json"
+    identity = policy(runtime) if (meta or {}).get("adapter_task") else None
+    key = None
+    if identity is not None:
+        key = sha256_json([1, identity, meta, inputs, eval_seed, set_name, samples, pass1_samples,
+                           temperature, top_p, max_new, batch_seqs, getattr(embedder, "name", None), n,
+                           near_duplicate, auc_k, heldout])
+        saved = _saved_evaluation(record, key, out_dir / rows_name, out_dir / summary_name)
+        if saved is not None:
+            print(f"evaluation continues: {set_name} already saved ({len(owners)} responses)", flush=True)
+            partial.unlink(missing_ok=True)
+            return saved
     started = time.monotonic()
-    partial = Path(out_dir) / f"{summary_name}.partial.jsonl"      # saved about once an hour (resume.py)
     runtime.track_entropy = True
     try:
         outs = ar_sample(runtime, prompts, seeds, path=partial, batch_seqs=batch_seqs, max_new=max_new,
@@ -275,7 +290,6 @@ def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, 
                      "correct": sc["correct"], "lenient": sc["lenient"], "source": sc["source"]})
         if "entropy_sum" in o:
             rows[-1]["entropy_sum"] = o["entropy_sum"]
-    out_dir = Path(out_dir)
     write_rows(out_dir / rows_name, rows)
     summary = summarize(rows, samples=samples, pass1_samples=pass1_samples, embedder=embedder, n=n,
                         near_duplicate=near_duplicate, auc_k=auc_k)
@@ -285,6 +299,9 @@ def evaluate(runtime, problems, *, eval_seed, set_name, samples, pass1_samples, 
     summary.update({**(meta or {}), "eval_seed": eval_seed, "set": set_name, "temperature": temperature,
                     "max_new_tokens": max_new, "generation_s": generated, "seconds": time.monotonic() - started})
     write_json(out_dir / summary_name, summary)
+    if key is not None:
+        write_json(record, {"key": key, "summary": sha256_file(out_dir / summary_name),
+                            "rows": sha256_file(out_dir / rows_name)})
     partial.unlink(missing_ok=True)
     return summary
 

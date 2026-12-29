@@ -47,6 +47,7 @@ def main(argv=None):
     queue = sub.add_parser("queue")
     queue.add_argument("action", choices=["dry-run", "run", "worker", "status", "retry-failed", "restart-failed"])
     queue.add_argument("--wait", action="store_true")
+    queue.add_argument("--require-complete", action="store_true", help=argparse.SUPPRESS)
     queue.add_argument("--gpus", type=int, default=None)
     queue.add_argument("--max-failures", type=int, default=2)
     queue.add_argument("--max-tasks", type=int, default=None)
@@ -172,7 +173,16 @@ def main(argv=None):
         from . import status as screen
         screen.COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
         if args.watch is None:
-            sys.stdout.write(status_text(ctx, leases, args.all_nodes, args.full))
+            from .grid import format_status, status
+            model = status(ctx, leases, log_dir=os.environ.get("SDRL_LOG_DIR"))
+            sys.stdout.write(format_status(model, all_nodes=args.all_nodes, full=args.full))
+            if args.require_complete:
+                counts = screen.summary_counts(model["records"])
+                if counts["left"]:
+                    print(f'queue incomplete: {counts["left"]} of {counts["total"]} tasks unfinished '
+                          f'({counts["running"]} running, {counts["failed"]} failed, {counts["waiting"]} waiting)',
+                          file=sys.stderr)
+                    raise SystemExit(3)
             return
         try:
             while True:

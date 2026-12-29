@@ -187,3 +187,108 @@ def test_rows_are_written_once_per_interval_and_at_a_stop(tmp_path, monkeypatch)
         assert len(resume.read_lines(path)) == (6 if k >= 5 else 0)
     saver.close()
     assert [r["k"] for r in resume.read_lines(path)] == list(range(9))
+
+
+class _EvalRuntime:
+    def __init__(self):
+        self.draws = []
+        self.stop_after = None
+        self.adapter = "a"
+
+    def policy_hash(self):
+        return self.adapter
+
+    def prompt_ids(self, p):
+        return [ord(c) for c in p["question"]]
+
+    def sample(self, prompts, seeds, **kwargs):
+        if self.stop_after == len(self.draws):
+            raise KeyboardInterrupt("simulated preemption")
+        self.draws.extend(seeds)
+        return [{"response_ids": [s % 9], "finished": True} for s in seeds]
+
+    def decode(self, ids):
+        return "\\boxed{" + str(ids[0]) + "}"
+
+
+def test_shutdown_while_scoring_saves_the_last_sampling_batch(tmp_path, monkeypatch):
+    from sdrl import measure
+    rt = _EvalRuntime()
+    reference = evaluation(rt, tmp_path / "a")
+    with monkeypatch.context() as patch:
+        def stop(*args, **kwargs):
+            raise KeyboardInterrupt("after sampling, before summary")
+        patch.setattr(measure, "summarize", stop)
+        with pytest.raises(KeyboardInterrupt):
+            evaluation(rt, tmp_path / "b")
+    rt.draws.clear()
+    assert evaluation(rt, tmp_path / "b") == reference
+    assert not rt.draws and not (tmp_path / "b/eval.json.partial.jsonl").exists()
+
+
+def test_three_test_sets_resume_across_nodes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from sdrl import grid, measure, train, v11
+    cfg = {"eval": {"eval_seed": 3, "pass1_samples": 2, "temperature": 0.6, "top_p": 1.0, "sample_batch": 2},
+           "tasks": {"math": {"student_length": 12}}, "v11": {"tests": {"samples": 2}}}
+    params = {"adapter": "task", "student": "tiny", "task": "math", "seed": 11, "study": "v10-primary", "condition": "HI"}
+    saved = {"adapter": "adapter.pt", "adapter_sha256": "fake", "final_policy_hash": "a"}
+    ctx = SimpleNamespace(cfg=cfg, complete=lambda _: saved)
+    sets = {key: problems(2) for key in ("amc23", "aime24", "aime25")}
+    monkeypatch.setattr(v11, "test_sets", lambda _: sets)
+    monkeypatch.setattr(train, "load_adapter", lambda *args, **kwargs: None)
+
+    def run(rt, root):
+        monkeypatch.setattr(grid, "student_runtime", lambda *args: rt)
+        return v11.run_tests(ctx, {"params": params}, root)
+
+    node1, node2, uninterrupted = _EvalRuntime(), _EvalRuntime(), _EvalRuntime()
+    root = tmp_path / "restarted"
+    node1.stop_after = 6  # all 4 responses of AMC, then the first half of AIME 2024
+    with pytest.raises(KeyboardInterrupt):
+        run(node1, root)
+    assert run(node2, root) == run(uninterrupted, tmp_path / "reference")
+    assert node1.draws + node2.draws == uninterrupted.draws and len(node2.draws) == 6
+    for key in sets:
+        name = key + ".rows.jsonl.gz"
+        assert measure.read_rows(root / name) == measure.read_rows(tmp_path / "reference" / name)
+    node2.draws.clear()
+    (root / "aime24.rows.jsonl.gz").write_bytes(b"cut")
+    (root / "aime25.json").write_text("{}")
+    run(node2, root)
+    assert node2.draws == uninterrupted.draws[4:]
+    node2.draws.clear()
+    node2.adapter = "b"
+    run(node2, root)
+    assert node2.draws == uninterrupted.draws
+    node2.draws.clear()
+    cfg["eval"]["temperature"] = 0.8
+    run(node2, root)
+    assert node2.draws == uninterrupted.draws
+
+
+def test_torn_utf8_generation_and_judge_restart(tmp_path):
+    from sdrl import judge, measure, resume
+    cache = tmp_path / "judgments.jsonl"
+    judge.Cache(cache).add([{"key": "one", "same": True}])
+    with cache.open("ab") as handle:
+        handle.write(b'{"key": "two", "sa')
+    judge.Cache(cache).add([{"key": "two", "same": False}])
+    assert set(judge.Cache(cache).data) == {"one", "two"}
+
+    path = tmp_path / "partial.jsonl"
+    resume.append(path, [{"pid": "p0", "j": 0, "text": "기존 응답"}])
+    with path.open("ab") as handle:
+        handle.write(b'{"pid": "p1", "j":0, "text":"' + "한".encode()[:2])
+    rt = _EvalRuntime()
+    rows, _ = measure.generate_shard(rt, problems(2), generator="ar", task="math", gen_seed=1,
+                                     n=1, max_new=8, settings={"kind": "ar"}, out_dir=tmp_path, engine=rt.sample)
+    assert len(rt.draws) == 1 and rows[0]["text"] == "기존 응답" and resume.read_lines(path) == rows
+
+
+def test_short_sampling_result_cannot_become_a_completed_evaluation(tmp_path):
+    rt = _EvalRuntime()
+    rt.sample = lambda *args, **kwargs: []
+    with pytest.raises(ValueError, match="returned 0 rows"):
+        evaluation(rt, tmp_path)
+    assert not (tmp_path / "eval.json").exists()

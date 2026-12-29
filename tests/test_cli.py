@@ -65,3 +65,20 @@ def test_generator_runtime_settings_override(monkeypatch):
     grid.generator_runtime(ctx, "ar", "math")
     assert seen[0][1]["device"] == "cpu" and seen[0][1]["dtype"] == cfg["runtime"]["dtype"]
     assert seen[1][1]["device"] == cfg["runtime"]["device"] and "runtime" not in cfg["generators"]["ar"]
+
+
+def test_final_status_rejects_unfinished_queue(tmp_path, capsys, monkeypatch):
+    import pytest
+    from sdrl import cli, grid
+    config = tmp_path / "c.json"
+    config.write_text(json.dumps({"paths": {"runs": str(tmp_path / "runs")}}))
+    args = ["--config", str(config), "--root", str(ROOT), "queue", "status"]
+    rows = [{"state": "done"}, {"state": "ready"}, {"state": "running"}]
+    monkeypatch.setattr(grid, "status", lambda *a, **kw: {"records": rows})
+    monkeypatch.setattr(grid, "format_status", lambda *a, **kw: "status\n")
+    cli.main(args)
+    with pytest.raises(SystemExit) as error:
+        cli.main(args + ["--require-complete"])
+    assert error.value.code == 3 and "2 of 3 tasks unfinished" in capsys.readouterr().err
+    rows[:] = rows[:1]
+    cli.main(args + ["--require-complete"])

@@ -47,3 +47,31 @@ echo "== status" > "$2"
     assert full.read_text() == "== status\n"
     assert legacy.read_text() == "existing"
     assert list(legacy.parent.glob("*report*")) == [legacy]
+
+
+def test_worker_exit_and_unfinished_queue_survive_report(tmp_path):
+    """Run the real launcher with local stand-ins. No setup, model, network, GPU or shared volume."""
+    repo, work = tmp_path / "repo", tmp_path / "volume"
+    shutil.copytree(ROOT / "scripts", repo / "scripts")
+    work.mkdir()
+    (work / ".setup.done").write_text("test test test \n")  # empty revision in the isolated copy
+    py = tmp_path / "python"
+    py.write_text("""#!/bin/bash
+case " $* " in
+  *" -c "*"build_queue"*) echo 0 ;;
+  *" queue worker --wait "*) exit "$TEST_WORKER" ;;
+  *" queue status --require-complete "*) echo "status checked"; exit "$TEST_QUEUE" ;;
+  *" report --out "*) echo "== status" > "${!#}" ;;
+  *"short_report.py"*) echo short ;;
+esac
+""")
+    py.chmod(0o755)
+    env = dict(PATH=os.environ["PATH"], GROUP_VOLUME=str(tmp_path), SDRL_PYTHON=str(py),
+               SDRL_USER="test", SDRL_WORK=str(work), GPUS="0", PAIRS="0")
+    for worker, queue, expected in ((137, 3, 137), (0, 3, 3), (0, 0, 0)):
+        result = subprocess.run(["bash", "scripts/run.sh"], cwd=repo, capture_output=True, text=True, timeout=30,
+                                env={**env, "TEST_WORKER": str(worker), "TEST_QUEUE": str(queue)})
+        assert result.returncode == expected, (result.stdout, result.stderr)
+        assert "status checked" in result.stdout and "report: " in result.stdout
+        if worker:
+            assert "exited with status 137" in result.stderr

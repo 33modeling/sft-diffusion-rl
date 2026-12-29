@@ -21,9 +21,9 @@ model, prompt version, problem, first, second); a restarted task reads it and ju
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
+from .resume import append, read_lines
 from .util import mean, sha256_bytes
 
 PROMPT_VERSION = "judge-v0.2.0"
@@ -59,23 +59,14 @@ class Cache:
         self.path = Path(path) if path else None
         self.data = {}
         if self.path is not None and self.path.exists():
-            for line in self.path.read_text().splitlines():
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue   # a line cut by a kill
+            for row in read_lines(self.path):
                 self.data[row["key"]] = row
 
     def add(self, rows):
         for r in rows:
             self.data[r["key"]] = r
         if self.path is not None and rows:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.path, "a") as handle:
-                for r in rows:
-                    handle.write(json.dumps(r) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
+            append(self.path, rows)
 
 
 class LLMJudge:

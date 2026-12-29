@@ -210,9 +210,13 @@ run_workers() {
   local py all pairs k=0 ids two
   py=$(python_path)
   two=$("$py" -c "from sdrl.grid import Context, load_config, build_queue
-c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) for t in build_queue(c)))")
+c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) for t in build_queue(c)))") || return $?
   pairs=${PAIRS:-$([ "$two" -gt 0 ] && echo 1 || echo 0)}
   read -r -a all <<< "$(gpus)"
+  if [ "${#all[@]}" -eq 0 ]; then
+    log "no GPUs detected, no workers started" >&2
+    return 1
+  fi
   PIDS=()
   trap stop_workers INT TERM
   while [ $k -lt ${#all[@]} ]; do
@@ -232,7 +236,10 @@ c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) 
   done
   log "${#PIDS[@]} workers started; logs: $WORK/logs/queue-$HOST-*"
   local rc=0
-  for pid in "${PIDS[@]}"; do wait "$pid" || rc=$?; done
+  for pid in "${PIDS[@]}"; do
+    if wait "$pid"; then continue; else rc=$?; fi
+    log "worker pid=$pid exited with status $rc; check $WORK/logs/queue-$HOST-*" >&2
+  done
   trap - INT TERM
   return $rc
 }
@@ -242,7 +249,7 @@ report() {
   read -r day stamp < <(date -u '+%F %Y%m%d-%H%M')
   mkdir -p "$WORK/reports/$day"
   out=$WORK/reports/$day/report-$HOST-$stamp.txt
-  "$(python_path)" -m sdrl --config "$CONFIG" report --out "$out" >/dev/null
+  "$(python_path)" -m sdrl --config "$CONFIG" report --out "$out" >/dev/null || return $?
   echo "$out"
   "$(python_path)" scripts/short_report.py "$out" || echo "(no short copy; the full file above is complete)"
 }
@@ -264,9 +271,18 @@ case "$ACTION" in
     queue_cmd restart-failed
     prefetch
     log "queue (config $CONFIG)"
-    run_workers || true
+    rc=0
+    run_workers || rc=$?
     [ -n "$PREFETCH" ] && kill -TERM "$PREFETCH" 2>/dev/null || true
-    queue_cmd status
-    log "report: $(report)" ;;
+    # Print a report even on failure. Neither a successful report nor a clean
+    # worker exit means that every task reached its own completion marker.
+    queue_cmd status --require-complete || { status_rc=$?; if [ "$rc" -eq 0 ]; then rc=$status_rc; fi; }
+    if paths=$(report); then
+      log "report: $paths"
+    else
+      log "report failed" >&2
+      if [ "$rc" -eq 0 ]; then rc=1; fi
+    fi
+    exit "$rc" ;;
   *) sed -n '2,15p' "$0"; exit 2 ;;
 esac
