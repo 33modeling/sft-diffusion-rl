@@ -104,7 +104,7 @@ only in the report and `runs/analysis/analysis.json`; `status` shows progress on
     bash scripts/run.sh                                                    # start this node's workers
     bash scripts/run.sh status [--full] [--watch [SECONDS]] [--all-nodes]  # the screen of section 3
     bash scripts/run.sh report                                             # write one text file and its short copy for Overleaf, print both paths
-    bash scripts/run.sh retry-failed                                       # humans only: clear every failure record
+    bash scripts/run.sh retry-failed                                       # not used: a new node with run.sh tries STOPPED tasks again
 
 - `bash scripts/run.sh` stays in the foreground until the queue is done or it is interrupted. In order it: removes
   `runs/STOP`; runs setup if this code version has not been set up; gives STOPPED tasks a fresh failure budget
