@@ -12,6 +12,7 @@ import tempfile
 
 os.environ.setdefault("HF_MODULES_CACHE", tempfile.mkdtemp(prefix="sdrl-hfmod-"))   # remote code of the tiny model
 os.environ.pop("SDRL_FETCH", None)
+os.environ["CUDA_VISIBLE_DEVICES"] = ""      # no test touches a real GPU
 
 import pytest
 

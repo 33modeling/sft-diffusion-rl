@@ -43,7 +43,7 @@ import threading
 import time
 import traceback
 
-from . import models
+from . import gpu_check, models
 from .lease import host_of
 from . import h100_ops as ops, operations
 from .util import model_size, read_json, sha256_file, shuffled, stable_seed, tag, write_json, write_jsonl
@@ -781,7 +781,8 @@ def run_queue(ctx, *, max_tasks=None, log=print, stop_file=None, leases=None, wa
         return _run_queue(ctx, max_tasks=max_tasks, log=log, stop_file=stop_file, leases=leases, wait=wait, poll=poll,
                           gpus=gpus)
     finally:  # also on Ctrl-C / SIGTERM, so status does not show a stopped worker as live
-        leases.beat_worker("stopped", gpus=gpus)
+        fault = getattr(ctx, "node_fault", None)
+        leases.beat_worker("stopped", gpus=gpus, reason=f"GPU fault: {fault}" if fault else None)
 
 
 DEVICE_ERRORS = ("CUDA error", "device-side assert", "cudaError", "CUBLAS_STATUS", "CUDNN_STATUS", "NCCL", "ECC",
@@ -794,53 +795,108 @@ def device_error(error):
     return any(k in text for k in DEVICE_ERRORS)
 
 
-def device_check():
-    """None when every visible GPU runs a small matmul to the expected value (or there is no GPU), else the error."""
-    try:
-        import torch
-        if not torch.cuda.is_available():
-            return None
-        torch.cuda.empty_cache()
-        for k in range(torch.cuda.device_count()):
-            a = torch.ones(256, 256, device=f"cuda:{k}")
-            value = float((a @ a).sum())
-            torch.cuda.synchronize(k)
-            if value != 256. ** 3:
-                return f"cuda:{k} matmul gave {value}"
-            # called with no model loaded: memory held by another process (a leftover run) makes every model load
-            # fail with "out of memory", which is not a device error text
-            free, total = torch.cuda.mem_get_info(k)
-            if free < 0.8 * total:
-                return (f"cuda:{k}: only {free / 2 ** 30:.1f} of {total / 2 ** 30:.1f} GB free with no model loaded "
-                        "(another process on this GPU? see nvidia-smi)")
-        return None
-    except Exception as error:  # noqa: BLE001 - any failure here is a device problem
-        return f"{type(error).__name__}: {error}"
+OWN_SECONDS = 180.       # this process's own CUDA calls after a failure (dropping its models, a small matmul)
 
 
-CHECK_SECONDS = 180.     # a GPU that gives the small matmul no answer in this time is broken
-
-
-def checked_device(ctx, seconds=None):
-    """device_check() in a thread of its own: on a GPU that hangs, the check hangs as well."""
-    seconds = CHECK_SECONDS if seconds is None else seconds
+def _in_time(ctx, work, seconds=None):
+    """Run work() in a thread of its own: on a GPU that hangs, a CUDA call of this process hangs as well. Returns None
+    when it ended normally, else what went wrong."""
+    seconds = OWN_SECONDS if seconds is None else seconds
     answer = []
-    thread = threading.Thread(target=lambda: answer.append(device_check()), daemon=True)
-    thread.start()
+
+    def run():
+        try:
+            work()
+            answer.append(None)
+        except Exception as error:  # noqa: BLE001
+            answer.append(f"{type(error).__name__}: {error}")
+    thread = threading.Thread(target=run, daemon=True)
+    try:
+        thread.start()
+    except RuntimeError:         # no more threads: says nothing about the GPU
+        return None
     thread.join(seconds)
     if answer:
         return answer[0]
     ctx.device_hangs = True      # cli ends the process without the normal exit, which would wait for the GPU
-    return f"the GPU check gave no answer in {seconds:.0f} s"
+    return f"no answer in {seconds:.0f} s"
+
+
+def drop_models(ctx, error=None):
+    """Free this worker's GPU memory after a failure: its models, and the tensors that the frames of the error hold."""
+    def work():
+        seen = set()
+        e = error
+        while e is not None and id(e) not in seen:
+            seen.add(id(e))
+            traceback.clear_frames(e.__traceback__)
+            e = e.__cause__ or e.__context__
+        ctx._runtime.clear()
+        ctx._gc()
+    return _in_time(ctx, work)
+
+
+def own_cuda(ctx):
+    """None when CUDA of this process still computes (or was never started), else the error. A device-side assert or a
+    hang spoils the CUDA context of the process for good while the GPU itself is fine: every later task would fail."""
+    def work():
+        torch = sys.modules.get("torch")
+        for k in range(torch.cuda.device_count() if torch is not None and torch.cuda.is_initialized() else 0):
+            a = torch.ones(256, 256, device=f"cuda:{k}")
+            value = float((a @ a).sum())
+            if value != 256. ** 3:
+                raise RuntimeError(f"cuda:{k} matmul gave {value}")
+    return _in_time(ctx, work)
+
+
+def own_memory(limit=2 ** 30):
+    """This process itself still holds GPU memory, so a GPU that is not empty says nothing about other programs."""
+    torch = sys.modules.get("torch")
+    try:
+        return torch is not None and torch.cuda.is_initialized() and any(
+            torch.cuda.memory_reserved(k) > limit for k in range(torch.cuda.device_count()))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def node_fault(ctx, error):
+    """Why this failure is the fault of this worker's GPUs, or None: drops the models, then tests the GPUs in processes
+    of their own (gpu_check). A check that cannot run says nothing about the GPU."""
+    if not hasattr(error, "node_fault"):
+        drop_models(ctx, error)
+        chain, e = [], error
+        while e is not None and len(chain) < 10:
+            chain.append(f"{type(e).__name__}: {e}")
+            e = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
+        try:
+            fault = gpu_check.node_fault("\n".join(chain), group="copy")
+        except Exception as problem:  # noqa: BLE001
+            ctx.log(f"the GPU check itself failed ({type(problem).__name__}: {problem}); the GPU stays in use")
+            fault = None
+        error.node_fault = fault
+    return error.node_fault
+
+
+def busy_gpu():
+    """Several tasks failed in a row on a GPU that computes: does another program hold its memory?"""
+    try:
+        bad = gpu_check.check(idle=not own_memory())["bad"]
+    except Exception:  # noqa: BLE001
+        return None
+    return "; ".join(f"GPU {i}: {text}" for i, text in bad.items()) or None
 
 
 class Stalled(RuntimeError):
     """The task gave no sign of life for longer than the limit."""
 
 
+class Spoiled(RuntimeError):
+    """A failure after which CUDA of the worker process no longer worked; the text is its traceback."""
+
+
 class Health:
     """What a worker knows about its own GPU: the failures since its last finished GPU task. Handed to the new process
-    when a stall restarts the worker (environment variable, valid for the same process id only)."""
+    when a stall or a spoiled CUDA context restarts the worker (environment variable, valid for the same process id only)."""
     ENV = "SDRL_WORKER_HEALTH"
     MAX_STREAK, MAX_RESTS = 3, 5
 
@@ -850,6 +906,7 @@ class Health:
         self.stalled = set()       # those of them that hung
         self.device = False        # one of the errors names the GPU or its driver
         self.parked = set()        # the row of failures for which "parked" was logged
+        self.open = None           # (task, error class, text) of the failure that restarted this process: to be recorded
         self.rests = 0             # rests with no other worker live, since the last finished task
 
     def failure(self, t, *, device=False, stall=False):
@@ -881,7 +938,7 @@ class Health:
     def save(self):
         os.environ[self.ENV] = json.dumps({
             "pid": os.getpid(), "avoid": [list(f) for f in self.avoid], "stalled": [list(k) for k in self.stalled], "device": self.device,
-            "rests": self.rests, "recent": [[list(k), list(f)] for k, f in self.recent.items()]})
+            "open": self.open, "rests": self.rests, "recent": [[list(k), list(f)] for k, f in self.recent.items()]})
 
     @classmethod
     def load(cls):
@@ -891,7 +948,7 @@ class Health:
             if saved and saved["pid"] == os.getpid():
                 health.__dict__.update(
                     avoid={tuple(f) for f in saved["avoid"]}, stalled={tuple(k) for k in saved["stalled"]}, device=bool(saved["device"]),
-                    rests=int(saved["rests"]), recent={tuple(k): tuple(f) for k, f in saved["recent"]})
+                    open=saved["open"], rests=int(saved["rests"]), recent={tuple(k): tuple(f) for k, f in saved["recent"]})
         except (ValueError, KeyError, TypeError):
             return cls()
         return health
@@ -926,9 +983,11 @@ class StallWatch:
     """Watches the task a worker runs. Signs of life: ctx.report (every sampled batch, update and stage) and any file
     written into the task folder (progress.json, judgments.jsonl, saved partial results). The lease heartbeat is a
     thread of its own and keeps beating while the task hangs, so no other worker takes the task. After `limit` seconds
-    without a sign the watch writes the stack of the task thread to the worker log, records a failure with it, gives
-    the lease back and restarts the worker process with its Health; the task continues from what it saved, on another
-    worker when one is live. A model download is not watched here (models.download restarts one that stops)."""
+    without a sign the watch writes the stack of the task thread to the worker log and restarts the worker process with
+    its Health. The new process still has the lease: with the memory of the hung task free it tests the GPU, records
+    the hang (as a fault of the node when the GPU is broken) and gives the lease back (_after_restart); the task
+    continues from what it saved, on another worker when one is live. A model download is not watched here
+    (models.download restarts one that stops)."""
 
     def __init__(self, ctx, t, lease, leases, health, *, log=print, limit=7200., tick=None, act=None):
         self.ctx, self.t, self.lease, self.leases, self.health, self.log = ctx, t, lease, leases, health, log
@@ -975,14 +1034,9 @@ class StallWatch:
         if not self.lease.check():      # another worker has the task already: nothing to record or to give back
             self.log(f"LOST  {self.t['id']}: taken over by another worker (not counted as a failure)")
         else:
-            try:
-                count = self.leases.record_failure(self.t, Stalled(message))
-                self.log(f"FAIL  {self.t['id']} ({count}/{self.leases.max_failures}): Stalled")
-            except Exception as error:  # noqa: BLE001
-                self.log(f"could not record the stall of {self.t['id']}: {error}")
+            self.health.open = (self.t, "Stalled", message)
         self.health.failure(self.t, stall=True)
         try:
-            self.lease.release()
             self.leases.beat_worker("stopped")
         except Exception:  # noqa: BLE001
             pass
@@ -990,6 +1044,47 @@ class StallWatch:
 
     def stop(self):
         self._stop.set()
+
+
+def _after_restart(ctx, leases, health, log):
+    """First thing in a worker process that replaced itself after a failure: is it the GPU? Its memory is free now.
+    Records the failure and gives the lease back. Returns the fault of the GPU or None."""
+    t, kind, message = health.open or (None, "Stalled", "a task hung")
+    health.open = None
+    lease = leases.adopt(t) if t is not None and leases is not None else None
+    try:
+        error = {"Stalled": Stalled, "Spoiled": Spoiled}[kind](message)
+        fault = node_fault(ctx, error)
+        if lease is not None and lease.check():
+            _record(leases, t, error, fault, log)
+            if fault:
+                _forget_v10_check(ctx, t)
+    finally:
+        if lease is not None:
+            lease.release()
+    return fault
+
+
+def _record(leases, t, error, fault, log):
+    """Record a failure of `t`; False when the record cannot be written (quota, full or read-only volume: the worker
+    must not die on it)."""
+    head = f"{type(error).__name__}: {error}"
+    if isinstance(error, (Stalled, Spoiled)):     # the text goes on with a stack; a traceback ends with its error
+        head = head.strip().splitlines()[0 if isinstance(error, Stalled) else -1]
+    try:
+        count = leases.record_failure(t, error, node_fault=fault)
+    except OSError as write_error:
+        log(f"FAIL  {t['id']}: {head} (failure record not written: {write_error})")
+        return False
+    if not fault:
+        log(f"FAIL  {t['id']} ({count}/{leases.max_failures}): {head}")
+    elif leases.failed(t):
+        log(f"NODE FAULT {t['id']} ({count}/{leases.max_failures}): {head}; GPU faults of this task on "
+            f"{gpu_check.MAX_NODE_FAULTS} nodes count against it")
+    else:
+        log(f"NODE FAULT {t['id']}: {head} (not counted against the task; it goes on from its last save on another GPU "
+            "or node)")
+    return True
 
 
 def _quiet(log):
@@ -1009,12 +1104,12 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
     health = Health.load()
     checked = None      # the tasks of the current row of failures when the GPU was checked last
     ctx.log = log
-    if health.stalled:   # this process was restarted because a task hung: is it the GPU?
-        broken = checked_device(ctx)
-        if broken:
-            log(f"stopping this worker: a task hung and the GPU check fails ({broken}; details: runs/.failures/)")
-            return finished
+    if health.open or health.stalled:   # this process was restarted: a task hung or spoiled its CUDA
+        ctx.node_fault = _after_restart(ctx, leases, health, log)
     while max_tasks is None or finished < max_tasks:
+        if getattr(ctx, "node_fault", None):
+            log(f"stopping this worker: broken GPU ({ctx.node_fault}); it takes no other task")
+            break
         if stop_file and Path(stop_file).exists():
             log(f"stop file {stop_file} found; stopping")
             break
@@ -1034,7 +1129,7 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
                 broken = "device error" if health.device else None
                 if len(health.stalled) >= 2:
                     broken = f"{len(health.stalled)} of them gave no sign of life"
-                broken = broken or checked_device(ctx)
+                broken = broken or busy_gpu()
                 if broken or not wait:
                     log(f"stopping this worker: {text} ({broken or 'broken GPU or environment?'}; details: "
                         "runs/.failures/)")
@@ -1106,8 +1201,7 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
         except LeaseLost as error:
             log(f"LOST  {t['id']}: {error} (not counted as a failure)")
             skip.add((t["pair"], t["id"]))
-            ctx._runtime.clear()
-            ctx._gc()
+            drop_models(ctx, error)
             continue
         except ModelWait as error:
             # another node is downloading this model, or the download failed for now: run other work meanwhile
@@ -1118,20 +1212,38 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
         except Exception as error:  # noqa: BLE001 - recorded, then the worker moves on
             if leases is None:
                 raise
-            try:
-                count = leases.record_failure(t, error)
-            except OSError as write_error:   # quota, full or read-only volume: the worker must not die on it
-                log(f"FAIL  {t['id']}: {type(error).__name__}: {error} (failure record not written: {write_error}; "
-                    f"retrying in {poll:.0f} s)")
-                ctx._runtime.clear()
-                ctx._gc()
+            if watch is not None:
+                watch.stop()          # the check of a hanging GPU takes minutes and is not a stall
+            fault = node_fault(ctx, error)     # with the models of the task dropped
+            # a device-side assert is a bug of the task, not a word about the GPU, which passed the check
+            device = device_error(error) and "device-side assert" not in str(error)
+            spoiled = None if fault else own_cuda(ctx)
+            owned = lease.check()     # the checks take minutes: another worker may have the task by now
+            if spoiled:
+                log(f"FAIL  {t['id']}: {type(error).__name__}: {error}; the GPU check passes but CUDA of this process "
+                    f"does not work any more ({spoiled}): the worker restarts"
+                    + (", checks again and records the failure" if owned else ""))
+                health.failure(t, device=device)
+                if owned:
+                    text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+                    health.open = (t, "Spoiled", text[-4000:])
+                    lease = None      # stays with this process id: _after_restart takes it up
+                _restart_worker(health)
+            if not owned:
+                log(f"LOST  {t['id']}: taken over by another worker (not counted as a failure)")
+                skip.add((t["pair"], t["id"]))
+                ctx.node_fault = fault
+                continue
+            written = _record(leases, t, error, fault, log)
+            if fault:
+                ctx.node_fault = fault
+                _forget_v10_check(ctx, t)
+                continue              # the lease goes back, then the worker ends
+            if not written:
                 skip.add((t["pair"], t["id"]))
                 time.sleep(poll)
                 continue
-            log(f"FAIL  {t['id']} ({count}/{leases.max_failures}): {type(error).__name__}: {error}")
-            ctx._runtime.clear()
-            ctx._gc()
-            health.failure(t, device=device_error(error))   # judged at the top of the loop, after the lease is back
+            health.failure(t, device=device)
             continue
         finally:
             if watch is not None:
@@ -1320,10 +1432,23 @@ def _execute(ctx, t):
                                f"and left out of the queue ({error})") from error
         raise
     ctx.check_lease()     # LeaseLost: taken over during the run, results not written
+    if t["kind"] == "v10_check" and result.get("blocked"):   # for good: a broken GPU (no text, wrong values) is no reason
+        error = RuntimeError(f"the generator check failed: {result.get('reason')}")
+        if node_fault(ctx, error):
+            _forget_v10_check(ctx, t)
+            raise error
     checks = operations.seal(t, result, out)
     ctx.check_lease()
     write_json(out / "COMPLETE.json", {**result, **checks, "task": t["id"], "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
     return result
+
+
+def _forget_v10_check(ctx, t):
+    """v10.run_check counts its tries and blocks v1.0 after two: tries on a broken GPU do not count."""
+    if t["kind"] == "v10_check":
+        from .v10 import V
+        (ctx.runs / PAIR / V / "blocked.json").unlink(missing_ok=True)
+        (ctx.dir(t) / "tries").unlink(missing_ok=True)
 
 
 def run_data(ctx, t, out):

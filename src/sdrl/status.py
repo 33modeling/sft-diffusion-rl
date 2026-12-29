@@ -165,10 +165,18 @@ def short_host(name):
 
 def gpu_rows():
     """[(index, util %, MiB used)] from nvidia-smi, or None."""
+    from .gpu_check import _kill as kill
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used",
-                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout
-    except (OSError, subprocess.SubprocessError):
+        p = subprocess.Popen(["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used",
+                              "--format=csv,noheader,nounits"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, start_new_session=True)
+    except OSError:
+        return None
+    try:
+        out = p.communicate(timeout=20)[0]
+    except subprocess.TimeoutExpired:   # on a lost GPU it may not even end when killed (subprocess.run would wait)
+        kill(p)
+        p.stdout.close()
         return None
     rows = []
     for line in out.splitlines():

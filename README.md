@@ -83,6 +83,8 @@ heartbeats; a task of a dead node is resumed by another from its last checkpoint
 (failed twice) is tried again when the checkout is newer than the code that failed, or at most twice under the same
 code; after that it stays STOPPED until `bash scripts/run.sh retry-failed`. (Before 12-16 every start cleared all
 failure records; with nodes restarting all the time, two code bugs then reran for six days without one finished task.)
+run.sh tests every GPU before it starts workers and leaves broken ones out; a failure on a GPU that breaks later is not
+counted against its task (AGENTS.md, section 5.1).
 
 ## Where things go
 

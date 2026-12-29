@@ -109,8 +109,11 @@ only in the report and `runs/analysis/analysis.json`; `status` shows progress on
 - `bash scripts/run.sh` stays in the foreground until the queue is done or it is interrupted. In order it: removes
   `runs/STOP`; runs setup if this code version has not been set up; gives STOPPED tasks a fresh failure budget
   **only** when this checkout is newer than the code that failed, or at most twice under the same code (it prints
-  how many were tried again and how many stay STOPPED); starts model downloads in the background; starts one worker per GPU of this node, without checking
-  whether workers already run here or a GPU is in use; at the end prints status and writes the report. Interrupting
+  how many were tried again and how many stay STOPPED); starts model downloads in the background; tests every GPU of this node with a real calculation
+  and a time limit (`src/sdrl/gpu_check.py`) and starts workers on the good ones only: a GPU that fails twice or whose
+  memory another program holds gets none (`BROKEN GPU <id>: <reason>`), a pair for 2-GPU tasks is made of good GPUs, and
+  with no good GPU it takes no task and exits with code 5 (`NODE BROKEN`). A worker of an earlier start that still runs
+  here keeps its GPU and is followed, not doubled; at the end prints status and writes the report. Interrupting
   it (Ctrl-C or TERM to this script) stops this node's workers; their tasks resume later from the last checkpoint.
 - `status` only displays. `--full` adds every detail section (`--all-nodes` then also lists gone workers). `--watch`
   redraws forever and never returns: leave it to humans. "setup has not run yet" as its answer: report that.
@@ -188,10 +191,10 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
 | Path | Content |
 |---|---|
 | `runs/sdrl/<task id>/` | one queue task: `task.json`, `progress.json`, `COMPLETE.json` (the finished marker) and, by kind, `latest.pt` (training checkpoint), `partial.jsonl` (samples so far), `judgments.jsonl` (judge cache), `snapshots/u25.pt ...`, `adapter.pt`; `chunks.jsonl` (Dream batches) and `<name>.partial.jsonl` (evaluation responses) of a running task, saved about once an hour (`SDRL_SAVE_SECONDS`); another node continues from them |
-| `runs/.failures/<key>.json` | per failed task: `task`, `count`, `worker`, `time`, `error` (end of the traceback); key = `sdrl__` + task id with `/` written as `~` |
+| `runs/.failures/<key>.json` | per failed task: `task`, `count`, `worker`, `time`, `error` (end of the traceback), `node_fault` / `node_faults` (failures the GPU check puts on the node, not in `count`); key = `sdrl__` + task id with `/` written as `~` |
 | `runs/.leases/<key>/owner.json`, `runs/.workers/*.json`, `runs/queue-logs/*.jsonl` | who runs a task now (worker = host:gpu:pid, start, last heartbeat); worker heartbeats with state and idle reason; finished tasks with measured hours |
 | `runs/analysis/analysis.json`, `intermediate.jsonl` | the numbers behind the report |
-| `$WORK/logs/queue-<host>-gpu<ids>.log` | worker log; lines `start <id>`, `done  <id> in ...h`, `FAIL  <id> (n/2): <error>`, `WAIT  ...`, `LOST  ...`, `STALL ...`, `queue idle: ...`, `stopping this worker: ...` (section 5.1) |
+| `$WORK/logs/queue-<host>-gpu<ids>.log` | worker log; lines `start <id>`, `done  <id> in ...h`, `FAIL  <id> (n/2): <error>`, `WAIT  ...`, `LOST  ...`, `STALL ...`, `NODE FAULT ...`, `queue idle: ...`, `stopping this worker: ...` (section 5.1) |
 | `$WORK/logs/prefetch-<host>.log` | Model download log |
 | `$WORK/reports/YYYY-MM-DD/` | Full reports and short copies by UTC date. Old reports in `logs/` stay in place. |
 | `configs/main.json`, `h100.json`, `prereg.json` | settings, pinned model commits, the registration (holds the sha256 of both configs and the data) |
@@ -239,8 +242,10 @@ log ending in `stopping this worker`, `no task found`, or anything this guide do
 |---|---|---|
 | a task fails once | the next try goes to another node when one is live, else to another GPU of this node; the second failure makes it STOPPED | `FAIL` |
 | a node dies | its tasks are taken over after 15 min | - |
-| a task hangs (2 hours without progress or a file written) | the worker restarts, the hang counts as one failure, the task continues from what it saved | `STALL` |
-| a GPU looks bad: 3 different tasks failed in a row on it, or 2 hung, and none finished in between | the error names the GPU, 2 tasks hung, or the GPU check fails: its worker stops. The check passes: it takes other kinds of task, or parks while other workers are live; as the last live worker it rests 5 times (31 min in all) and then stops | `stopping this worker`, `parked` |
+| a task hangs (2 hours without progress or a file written) | the worker restarts and tests its GPU; with a good GPU the hang counts as one failure; the task continues from what it saved | `STALL` |
+| a GPU breaks while a task runs | after every failure or hang the worker drops its models and tests its GPUs. A broken one: the failure is recorded with `node_fault` and does not count against the task (unless GPUs on 3 nodes broke under it), the worker ends with exit code 5 and the task goes on from its last save elsewhere | `NODE FAULT`, `stopping this worker: broken GPU` |
+| CUDA of the worker process is spoiled (device-side assert) but its GPU is good | the failure counts and the worker process restarts itself | `the worker restarts` |
+| a GPU passes the check but looks bad: 3 different tasks failed in a row on it, or 2 hung, and none finished in between | the error names the GPU, 2 tasks hung, or another program holds its memory: its worker stops. Otherwise it takes other kinds of task, or parks while other workers are live; as the last live worker it rests 5 times (31 min in all) and then stops | `stopping this worker`, `parked` |
 | under 30 GB free disk, or a model is being downloaded | it waits; not a failure | `WAIT` |
 | another worker took the task over | it drops the task; not a failure | `LOST` |
 
@@ -435,7 +440,7 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 | Part | Files in `src/sdrl/` | Tests in `tests/` |
 |---|---|---|
 | commands, `scripts/run.sh` | `cli.py` | `test_cli.py` |
-| queue, broken GPU, hangs, leases | `grid.py` (`_run_queue`, `next_task`, `Health`, `StallWatch`, `_rest`), `lease.py` (`left_to_others`) | `test_broken_gpu.py`, `test_fixes_2026*.py`, `test_queue_status.py` |
+| queue, broken GPU, hangs, leases | `gpu_check.py` (same file in every cluster project: never edit it here alone), `grid.py` (`_run_queue`, `next_task`, `node_fault`, `Health`, `StallWatch`, `_after_restart`, `_rest`), `lease.py` (`left_to_others`, `record_failure`), `run.sh` (`good_gpus`, `live_workers`) | `test_gpu_node.py`, `test_gpu_check.py`, `test_broken_gpu.py`, `test_fixes_2026*.py`, `test_queue_status.py` |
 | status screen | `status.py`, `status_box.py` | `test_status_box.py`, `test_status_compact.py` |
 | save and continue | `resume.py`, `train.py` | `test_resume.py` |
 | data, model downloads | `data.py`, `models.py` | `test_cli.py`, `test_local_models.py` |

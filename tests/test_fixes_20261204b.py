@@ -163,7 +163,6 @@ def test_failing_worker_leaves_tasks_to_others_and_parks(tmp_path, monkeypatch):
         calls.append(t["id"])
         raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
     monkeypatch.setattr(grid, "execute", execute)
-    monkeypatch.setattr(grid, "device_check", lambda: None)              # the small matmul still fits
     other = Leases(ctx.runs, worker="nodeB:gpu1:pid7")
     other.beat_worker("running", gpus=1, task="elsewhere")                # a healthy worker is live
     stop = tmp_path / "STOP"

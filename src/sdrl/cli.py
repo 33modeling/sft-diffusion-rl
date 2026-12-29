@@ -104,7 +104,9 @@ def main(argv=None):
             parts.append(f"(analysis failed: {type(error).__name__}: {error})")
         parts.append("\n== failures (runs/.failures)")
         failed = leases.failed_list()
-        parts += [f"-- {f['task']} ({f['count']}x, {f.get('worker')}, {f.get('time')})\n{f.get('error', '')[-1500:]}"
+        parts += [f"-- {f['task']} ({f['count']}x, {f.get('worker')}, {f.get('time')}"
+                  + "".join(f"; GPU fault on {n['worker']}: {n['node_fault']}" for n in f.get("node_faults") or [])
+                  + f")\n{f.get('error', '')[-1500:]}"
                   for f in failed] or ["(none)"]
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -138,6 +140,7 @@ def main(argv=None):
     leases.repo = Path(__file__).resolve().parents[2]
     if args.action == "worker":
         import signal
+        from .gpu_check import NODE_FAULT_EXIT
 
         def interrupt(signum, frame):   # first signal -> KeyboardInterrupt so the lease is released; a second one
             signal.signal(signal.SIGINT, signal.SIG_IGN)    # (Ctrl-C plus run.sh's TERM) must not abort the release
@@ -159,9 +162,13 @@ def main(argv=None):
         except KeyboardInterrupt as stopped:
             say(f"stopped ({stopped}); task leases released")
             raise SystemExit(130)
-        if getattr(ctx, "device_hangs", False):   # the normal exit would wait for a GPU that gives no answer
-            sys.stdout.flush()
-            os._exit(1)
+        fault = getattr(ctx, "node_fault", None)
+        if fault or getattr(ctx, "device_hangs", False):   # the normal exit would wait for a GPU that gives no answer
+            try:
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                pass
+            os._exit(NODE_FAULT_EXIT if fault else 1)
     elif args.action == "retry-failed":
         print(f"cleared {leases.clear_failures()} failure record(s)")
     elif args.action == "restart-failed":

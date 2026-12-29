@@ -7,7 +7,9 @@ removes it and may take the task (the task then resumes from its latest.pt where
 
 Failures: runs/.failures/<key>.json counts the exceptions of a task. After `max_failures` the task is skipped by
 every worker (STOPPED) until it gets a fresh failure budget: `sdrl queue retry-failed` (a person; deletes every
-record) or `sdrl queue restart-failed` (run.sh when it starts; bounded, see Leases.restart_failures).
+record) or `sdrl queue restart-failed` (run.sh when it starts; bounded, see Leases.restart_failures). A failure that
+the GPU check (gpu_check.py) puts on the node is recorded with "node_fault" and leaves the count alone, until the task
+met such faults on three different nodes.
 """
 from __future__ import annotations
 
@@ -22,6 +24,8 @@ import time
 import traceback
 
 from .h100_recovery import io_retry, retry_limit
+
+from .gpu_check import counted
 
 
 def key_of(t):
@@ -131,6 +135,14 @@ class Leases:
             return None
         return Lease(self, path, t)
 
+    def adopt(self, t):
+        """The lease this process held before it replaced itself after a hang (same worker name), or None when another
+        worker has it now."""
+        path = self.root / key_of(t)
+        if (self._owner(path) or {}).get("worker") != self.worker:
+            return None
+        return Lease(self, path, t)
+
     # ------------------------------------------------------------ workers (for status only)
     def beat_worker(self, state, *, gpus=None, task=None, reason=None):
         """runs/.workers/<worker>.json: what this worker does now (starting / running / idle / stopped), rewritten
@@ -192,13 +204,16 @@ class Leases:
             rec = json.loads(self.failure_path(t).read_text())
         except (OSError, ValueError):
             return []
-        return list(rec.get("workers") or ([rec["worker"]] if rec.get("worker") else []))
+        if "workers" in rec:            # without those whose GPU was at fault: they say nothing about the task
+            return list(rec["workers"])
+        return [rec["worker"]] if rec.get("worker") else []
 
     def last_failure_worker(self, t):
-        """The worker of the newest failure of `t` that still counts, or None (no record, or its count was reset)."""
+        """The worker of the newest failure of `t` that still counts or was a fault of its node, or None (no record, or
+        its count was reset)."""
         try:
             rec = json.loads(self.failure_path(t).read_text())
-            return rec.get("worker") if int(rec.get("count", 0)) > 0 else None
+            return rec.get("worker") if int(rec.get("count", 0)) > 0 or rec.get("node_fault") else None
         except (OSError, ValueError):
             return None
 
@@ -236,10 +251,23 @@ class Leases:
         except (FileNotFoundError, ValueError):
             return False
 
-    def record_failure(self, t, error):
+    def record_failure(self, t, error, node_fault=None):
+        """node_fault: why the GPU check puts this failure on the node. Kept in the record, not counted against the task
+        until it met such faults on gpu_check.MAX_NODE_FAULTS nodes; then all of them count. Returns the count."""
         path = self.failure_path(t)
-        count = self.failure_count(t) + 1
-        workers = list(dict.fromkeys(self.failure_workers(t) + [self.worker]))
+        try:
+            faults = list(json.loads(path.read_text()).get("node_faults") or [])
+        except (OSError, ValueError, AttributeError):
+            faults = []
+        count, workers = self.failure_count(t), self.failure_workers(t)
+        if node_fault:
+            before = len(counted(faults))
+            faults.append({"worker": self.worker, "node_fault": str(node_fault)[:600],
+                           "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+            count += len(counted(faults)) - before
+        else:
+            count += 1
+            workers = list(dict.fromkeys(workers + [self.worker]))
         text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
         try:
             resets = int(json.loads(path.read_text()).get("resets", 0))
@@ -248,6 +276,8 @@ class Leases:
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps({"task": t["id"], "pair": t["pair"], "count": count, "worker": self.worker,
                                    "workers": workers, "code": getattr(self, "code", None), "resets": resets,
+                                   **({"node_fault": str(node_fault)[:600]} if node_fault else {}),
+                                   **({"node_faults": faults} if faults else {}),
                                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "error": text[-4000:]}, indent=1))
         os.replace(tmp, path)
         return count
@@ -279,6 +309,8 @@ class Leases:
             elif int(rec.get("resets", 0)) < max_resets:
                 rec["resets"] = int(rec.get("resets", 0)) + 1
                 rec["count"] = 0
+                rec.pop("node_fault", None)
+                rec.pop("node_faults", None)
                 rec["reset_time"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                 tmp = path.with_suffix(f".{os.getpid()}.tmp")
                 tmp.write_text(json.dumps(rec, indent=1))

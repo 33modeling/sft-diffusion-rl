@@ -7,6 +7,7 @@ import sys
 import textwrap
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,6 @@ def simulate(tmp_path, monkeypatch, queue, workers, text, *, fails=lambda worker
         (ctx.dir(t) / "COMPLETE.json").write_text("{}")
     monkeypatch.setattr(grid, "execute", execute)
     monkeypatch.setattr(grid, "build_queue", lambda ctx: queue)
-    monkeypatch.setattr(grid, "device_check", lambda: None)
     stop = tmp_path / "STOP"
 
     def work(worker):
@@ -77,7 +77,7 @@ def test_a_good_node_finishes_everything(tmp_path, monkeypatch, workers, kinds, 
 
 def test_a_lone_broken_gpu_stops_instead_of_burning_the_queue(tmp_path, monkeypatch):
     done, stopped, starts, logs, ended = simulate(tmp_path, monkeypatch, tasks_of(["generate"], 40), [BAD], DEVICE)
-    assert ended and not stopped and len(starts[BAD[0]]) == 3
+    assert ended and not stopped and len(starts[BAD[0]]) == 1          # the error names the GPU
     assert any("stopping this worker" in x for x in logs[BAD[0]])
 
 
@@ -128,11 +128,29 @@ def test_the_second_try_goes_to_another_node_and_never_waits_for_nobody(tmp_path
         x.beat_worker("stopped")
 
 
-def test_a_hanging_gpu_check_counts_as_broken(tmp_path, monkeypatch):
+def test_dropping_the_models_never_hangs_or_raises(tmp_path, monkeypatch):
     from sdrl import grid
     ctx = real_ctx(tmp_path)
-    monkeypatch.setattr(grid, "device_check", lambda: time.sleep(3))
-    assert "no answer" in grid.checked_device(ctx, 0.1) and ctx.device_hangs
+    monkeypatch.setattr(grid, "OWN_SECONDS", 0.1)
+    ctx._gc = lambda: time.sleep(3)
+    assert "no answer" in grid.drop_models(ctx) and ctx.device_hangs
+    ctx._gc = lambda: 1 / 0
+    assert "ZeroDivisionError" in grid.drop_models(ctx)
+
+    class Model:
+        pass
+
+    def task():
+        model = Model()
+        held.append(weakref.ref(model))
+        raise KeyError("x")
+    held = []
+    try:
+        task()
+    except KeyError as error:
+        assert held[0]() is not None
+        grid.drop_models(ctx, error)
+        assert held[0]() is None        # the traceback no longer holds the tensors of the failed task
 
 
 def test_stall_limit_is_longer_than_the_save_interval(monkeypatch):
@@ -161,13 +179,13 @@ def execute(ctx, t):
         while True:
             time.sleep(1)               # the lease heartbeat goes on
     for _ in range(8):                  # longer than the limit, with signs of life
-        time.sleep(0.2)
+        time.sleep(0.5)
         ctx.report(stage="sampling")
     (ctx.dir(t)).mkdir(parents=True, exist_ok=True)
     (ctx.dir(t) / "COMPLETE.json").write_text("{{}}")
-grid.execute, grid.build_queue, grid.device_check = execute, lambda ctx: queue, lambda: None
+grid.execute, grid.build_queue = execute, lambda ctx: queue
 ctx = real_ctx(root)
-ctx.cfg = {{**ctx.cfg, "queue": {{"min_free_gb": 0, "stall_minutes": 1 / 60}}}}
+ctx.cfg = {{**ctx.cfg, "queue": {{"min_free_gb": 0, "stall_minutes": 1 / 20}}}}
 leases = Leases(ctx.runs, worker=f"{{name}}:pid{{os.getpid()}}")
 grid.run_queue(ctx, leases=leases, wait=True, poll=0.1, stop_file=root / "STOP", log=lambda m: print(m, flush=True))
 """

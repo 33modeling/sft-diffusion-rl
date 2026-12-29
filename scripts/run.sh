@@ -195,9 +195,32 @@ setup() {
   trap - EXIT
 }
 
-gpus() {
+GPU_BROKEN=5   # exit code when no GPU of this node computes; a worker that ends because of its GPU uses it too
+gpus() {   # does not hang or fail when nvidia-smi does (one lost GPU can cause that)
   if [ -n "${GPUS:-}" ]; then echo "$GPUS" | tr ',' ' '; return; fi
-  nvidia-smi --query-gpu=index --format=csv,noheader | tr '\n' ' '
+  "$(python_path)" -m sdrl.gpu_check --list || true
+}
+
+good_gpus() {   # <ids>: those that really compute and are free, tested before a task is taken; broken ones are named
+  local out rc=0
+  out=$("$(python_path)" -m sdrl.gpu_check --idle --ids "$*") || rc=$?
+  case "$rc:$out" in
+    4:) echo ;;                           # none
+    [03]:?*) echo "${out//,/ }" ;;
+    *) log "the GPU check itself failed (exit $rc); using all GPUs" >&2; echo "$*" ;;   # says nothing about the GPUs
+  esac
+}
+
+live_workers() {   # "<pid> <gpu ids>" of each worker of this $WORK that an earlier start left running on this node
+  local p env ids
+  for p in $(grep -la sdrl /proc/[0-9]*/cmdline 2>/dev/null || true); do
+    p=${p%/cmdline}
+    case " $(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)" in *" -m sdrl "*" queue worker "*) ;; *) continue ;; esac
+    env=$(tr '\0' '\n' < "$p/environ" 2>/dev/null) || continue
+    grep -qxF "SDRL_LOG_DIR=$WORK/logs" <<< "$env" || continue
+    ids=$(sed -n 's/^CUDA_VISIBLE_DEVICES=//p' <<< "$env")
+    [ -z "$ids" ] || echo "${p#/proc/} $ids"
+  done
 }
 
 queue_cmd() { "$(python_path)" -m sdrl --config "$CONFIG" queue "$@"; }
@@ -239,18 +262,33 @@ show_log() {
 }
 
 PIDS=()
+CHECK=         # the GPU check that runs before the workers start
+FOLLOWED=" "   # those of PIDS that an earlier start left running: not children of this shell
+finished() {   # wait for a worker; the exit code of a followed one is not known
+  case "$FOLLOWED" in *" $1 "*) while kill -0 "$1" 2>/dev/null; do sleep 2; done; return 0 ;; esac
+  wait "$1"
+}
+
 stop_workers() {
+  local pid end
   trap - INT TERM
   log "stopping workers on this node (their tasks are released; a restart resumes them from the last checkpoint)"
-  for pid in "${PIDS[@]:-}" $PREFETCH; do [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true; done
-  wait 2>/dev/null || true
+  for pid in "${PIDS[@]:-}" $CHECK $PREFETCH; do [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true; done
+  # a worker inside a GPU call that hangs never sees TERM and would keep the GPU memory
+  end=$((SECONDS + ${SDRL_STOP_SECONDS:-120}))
+  for pid in "${PIDS[@]:-}" $CHECK $PREFETCH; do
+    [ -n "$pid" ] || continue
+    while kill -0 "$pid" 2>/dev/null && [ $SECONDS -lt $end ]; do sleep 1; done
+    if kill -KILL "$pid" 2>/dev/null; then log "process $pid did not stop; killed"; fi
+  done
   exit 130
 }
 
 # PAIRS GPU pairs (2-GPU workers, for tasks with gpus 2; default: 1 pair when the queue has such tasks, else 0) and
-# single-GPU workers on the rest. Raw log lines on screen with a [gpu..] prefix and in $WORK/logs/queue-<host>-gpu<ids>.log.
+# single-GPU workers on the rest. GPUs of workers that still run here are left to them; the others are tested first and
+# broken ones get no worker (a pair is made of good GPUs). Raw log lines on screen with a [gpu..] prefix and in $WORK/logs/queue-<host>-gpu<ids>.log.
 run_workers() {
-  local py all pairs k=0 ids two
+  local py all pairs k=0 ids two pid fd good logf free=() busy=,
   py=$(python_path)
   two=$("$py" -c "from sdrl.grid import Context, load_config, build_queue
 c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) for t in build_queue(c)))") || return $?
@@ -278,13 +316,37 @@ c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) 
   fi
   PIDS=()
   trap stop_workers INT TERM
+  while read -r pid ids; do
+    [ -n "$pid" ] || continue
+    log "gpu$ids: worker pid=$pid of an earlier start is still running; following it, no second worker on its GPU"
+    busy+="$ids,"; PIDS+=("$pid"); FOLLOWED+="$pid "
+    if [[ $ids == *,* ]]; then pairs=$((pairs - 1)); fi
+    logf=$WORK/logs/queue-$HOST-gpu${ids/,/-}.log
+    show_log "$logf" "$pid" "[gpu$ids] " "$(stat -c %s "$logf" 2>/dev/null || echo 0)"
+  done <<< "$(live_workers)"
+  for ids in "${all[@]}"; do [[ $busy == *,"$ids",* ]] || free+=("$ids"); done
+  if [ ${#free[@]} -gt 0 ]; then
+    log "testing GPU ${free[*]}"
+    exec {fd}< <(good_gpus "${free[@]}")     # beside this shell: a TERM is handled at once, not after the check
+    CHECK=$!
+    wait "$CHECK" || true
+    CHECK=
+    if read -r -a good <&"$fd"; then free=("${good[@]}"); else log "the GPU check gave no answer; using all GPUs" >&2; fi
+    exec {fd}<&-
+  fi
+  all=("${free[@]}")
+  if [ ${#all[@]} -eq 0 ] && [ ${#PIDS[@]} -eq 0 ]; then
+    trap - INT TERM
+    log "NODE BROKEN: no GPU of $HOST passed the test; no worker was started and no task was taken" >&2
+    return $GPU_BROKEN
+  fi
   while [ $k -lt ${#all[@]} ]; do
     if [ "$pairs" -gt 0 ] && [ $((k + 1)) -lt ${#all[@]} ]; then
       ids="${all[$k]},${all[$((k + 1))]}"; k=$((k + 2)); pairs=$((pairs - 1))
     else
       ids="${all[$k]}"; k=$((k + 1))
     fi
-    local logf=$WORK/logs/queue-$HOST-gpu${ids/,/-}.log
+    logf=$WORK/logs/queue-$HOST-gpu${ids/,/-}.log
     # own session: Ctrl-C reaches only this script, which sends each worker one TERM (so the lease is released once)
     local start; start=$(stat -c %s "$logf" 2>/dev/null || echo 0)
     ( CUDA_VISIBLE_DEVICES=$ids exec setsid nice -n 5 "$py" -m sdrl --config "$CONFIG" queue worker --wait ) \
@@ -293,10 +355,10 @@ c = Context(load_config('$CONFIG')); print(sum(t['gpus'] == 2 and not c.done(t) 
     show_log "$logf" "$!" "[gpu$ids] " "$start"
     sleep 3
   done
-  log "${#PIDS[@]} workers started; logs: $WORK/logs/queue-$HOST-*"
+  log "${#PIDS[@]} workers running; logs: $WORK/logs/queue-$HOST-*"
   local rc=0
   for pid in "${PIDS[@]}"; do
-    if wait "$pid"; then continue; else rc=$?; fi
+    if finished "$pid"; then continue; else rc=$?; fi
     log "worker pid=$pid exited with status $rc; check $WORK/logs/queue-$HOST-*" >&2
   done
   trap - INT TERM
@@ -341,6 +403,9 @@ case "$ACTION" in
     else
       log "report failed" >&2
       if [ "$rc" -eq 0 ]; then rc=1; fi
+    fi
+    if [ "$rc" -eq $GPU_BROKEN ]; then
+      log "BROKEN GPU on $HOST (see above): unfinished tasks go on from their last save; start run.sh on another node" >&2
     fi
     exit "$rc" ;;
   *) sed -n '2,15p' "$0"; exit 2 ;;
