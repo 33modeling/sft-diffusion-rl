@@ -55,3 +55,21 @@ def test_many_parts_stay_below_the_limit(tmp_path):
     text = (tmp_path / "r-short.txt").read_text()
     assert 50_000 < len(text.encode()) <= 60_000 and "=" * 100 not in text
     assert all(f"== part {i} " in text for i in range(160))
+
+
+def test_failures_do_not_push_the_results_out(tmp_path):
+    """2026-12-30: thousands of failure lines filled the copy and no table was left."""
+    lines = ["== report x", "", "== status"] + [f"  task/{i} STOPPED: RuntimeError: CUDA error" for i in range(4000)]
+    lines += ["┃ LEFT 9 of 99   RUNNING 0   DONE 90   FAILED 9   WAITING 0"]
+    lines += ["", "===== UNFINISHED TASKS ====="] + [f"  log {i} Error" for i in range(4000)]
+    for name in ("design v24 (reward)", "design v29 (instruction)", "sft-diffusion-v1.1", "design v4 (acc)"):
+        lines += ["", f"== {name}", f"  T1 {name} p 0.0100 -> supported"] + [f"  {name} row {i} 12.34" for i in range(40)]
+    lines += ["  T2 not measured: mean - pairs 0/16 -> incomplete (0/16 pairs)"]
+    full = tmp_path / "r.txt"
+    full.write_text("\n".join(lines) + "\n")
+    subprocess.run([sys.executable, str(SCRIPT), str(full)], check=True, capture_output=True)
+    text = (tmp_path / "r-short.txt").read_text()
+    assert len(text.encode()) <= 60_000 and "LEFT 9 of 99" in text
+    for name in ("design v24 (reward)", "design v29 (instruction)", "sft-diffusion-v1.1", "design v4 (acc)"):
+        assert f"T1 {name} p 0.0100" in text and f"{name} row 39 12.34" in text
+    assert sum(len(x.encode()) + 1 for x in text.splitlines() if "Error" in x) <= 6_000
