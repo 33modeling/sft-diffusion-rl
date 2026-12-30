@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Where the time of a task goes: seconds per part (load, generate, train, save, ...), GPU-hours and how busy the GPU was.
 
-The same file in every cluster project (origin: space-cloud-dev/template/src/spaceproj/gpu_time.py); it needs only the
+The same file in every cluster project (origin: the template of space-cloud-dev); it needs only the
 standard library. It measures and never changes a result: a failure in here is dropped and the task goes on.
 
   CLOCK.begin(gpus)                     when a worker starts a task
