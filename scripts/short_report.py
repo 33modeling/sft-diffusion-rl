@@ -23,6 +23,7 @@ STATUS_SHARE = 0.1
 HEAD = re.compile(r"^(== (?!=)|={5} (?!END))\S")
 NEWEST = re.compile(r"sft-diffusion-v1\.\d|\bv(1[89]|[23]\d)\b|FILE paper/\S+\.txt ")
 STATUS = re.compile(r"^(== status|=+ STATUS|=+ UNFINISHED|== failures)")
+TIME = re.compile(r"^=+ gpu time")       # is it slow or normal: gpu_time.py, about 30 lines
 SKIP = re.compile(r"^(== (measured hours|grid\.json|.*intermediate records|generators|reward curves)"
                   r"|=+ COLLECT LOG|=+ FILE \S+\.(json|csv|dat|jsonl|tex) )")
 EMPTY = re.compile(r"incomplete \(0/|pairs 0/|\[0\]|\b0/\d+ (pairs|seeds|verified)|: - incomplete|\? -> \?|^\s*\S.* \? points, pairs 0/")   # nothing measured yet
@@ -54,6 +55,8 @@ def rank(head, line, k):
         return 0
     if not line.strip() or DROP.search(line):
         return None
+    if TIME.match(head):
+        return 0
     if STATUS.match(head):
         return 0 if TROUBLE.search(line) else None
     if SKIP.match(head):

@@ -44,7 +44,7 @@ import time
 import traceback
 import uuid
 
-from . import gpu_check, models, storage
+from . import gpu_check, gpu_time, models, storage
 from .lease import host_of, server_time
 from . import h100_ops as ops, h100_recovery as recovery, operations
 from .util import model_size, read_json, sha256_file, sha256_json, shuffled, stable_seed, tag, write_json, write_jsonl
@@ -1381,13 +1381,15 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
         health.success(t, used_gpu=peak is None or max(peak, default=0.) > 0)
         skip.clear()
         hours = (time.monotonic() - began) / 3600
-        log(f"done  {t['id']} in {hours:.3f}h")
+        spent = gpu_time.CLOCK.last or {}
+        log(f"done  {t['id']} in {hours:.3f}h  {gpu_time.text(spent)}".rstrip())
         if leases is not None:
             leases.clear_done(t)
         logs = ctx.runs / "queue-logs"
         name = (leases.worker if leases is not None else "local").replace("/", "_").replace(":", "_")
         row = json.dumps({"task": t["id"], "hours": hours, "gpus": t["gpus"], "est_hours": t["hours"],
-                          "block": t["block"], "worker": leases.worker if leases is not None else None,
+                          "block": t["block"], "kind": t["kind"],
+                          **{k: spent[k] for k in ("parts", "tokens", "gpu_busy") if k in spent}, "worker": leases.worker if leases is not None else None,
                           "peak_gpu_gb": peak, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n"
 
         def note():
@@ -1529,9 +1531,30 @@ class NotReady(ModelWait):
     """An input appeared after the queue was listed (e.g. the pilot decision); not a failure: retried later."""
 
 
+def _time_parts():
+    """Seconds per part of a task (gpu_time.py), put around the functions so that their files stay as registered."""
+    from . import diversity, judge, measure, runtime, train
+    made = lambda out: sum(len(o["response_ids"]) for o in out)     # noqa: E731
+    gpu_time.wrap(runtime, "load", "load")
+    gpu_time.wrap(runtime.ARRuntime, "sample", "generate", tokens=made)
+    gpu_time.wrap(runtime.DreamRuntime, "sample", "generate", tokens=made)
+    gpu_time.wrap(judge.LLMJudge, "__call__", "judge")
+    gpu_time.wrap(diversity.Embedder, "__init__", "load")
+    gpu_time.wrap(measure, "heldout_loss", "heldout loss")
+    for run in (train.SFTRun, train.GRPORun):
+        gpu_time.wrap(run, "step", "train")
+    gpu_time.wrap(train.Run, "_checkpoint", "save")
+    gpu_time.wrap(train, "save_adapter", "save")
+
+
 def execute(ctx, t):
-    with operations.task(ctx, t):
-        return _execute(ctx, t)
+    _time_parts()
+    gpu_time.CLOCK.begin(t.get("gpus", 1))
+    try:
+        with operations.task(ctx, t):
+            return _execute(ctx, t)
+    finally:
+        gpu_time.CLOCK.end()
 
 
 def _execute(ctx, t):

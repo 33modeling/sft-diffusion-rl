@@ -116,6 +116,8 @@ def main(argv=None):
             parts += [report_text(result), f"(full analysis: {path})"]
         except Exception as error:  # noqa: BLE001
             parts.append(f"(analysis failed: {type(error).__name__}: {error})")
+        from . import gpu_time
+        parts += ["\n== gpu time", *gpu_time.table(gpu_time.read(ctx.runs / "queue-logs"))]
         parts.append("\n== failures (runs/.failures)")
         failed = leases.failed_list()
         parts += [f"-- {f['task']} ({f['count']}x, {f.get('worker')}, {f.get('time')}"

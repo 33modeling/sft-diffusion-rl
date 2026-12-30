@@ -97,6 +97,11 @@ def test_every_task_finished_and_resumable(finished):
     from sdrl.grid import Context, run_queue
     ctx, tasks, done, logs, _ = finished
     assert all(ctx.done(t) for t in tasks), [t["id"] for t in tasks if not ctx.done(t)][:5]
+    from sdrl import gpu_time
+    spent = gpu_time.read(ctx.runs / "queue-logs")
+    made = {part for r in spent for part in r.get("parts", {})}
+    assert {"load", "train", "generate", "save"} <= made and any(r.get("tokens") for r in spent), made
+    assert any("generate" in line and line.startswith("done ") for line in logs)
     again = Context(ctx.cfg, root=ctx.root)
     again.judge_factory = ctx.judge_factory
     assert run_queue(again, log=lambda m: None) == 0
