@@ -1,3 +1,32 @@
+# 사용자가 이렇게 말하면 바로 이렇게 한다
+
+이 표에 있는 요청은 되묻지 말고 아래 명령을 바로 실행한다. 아래쪽 영어 안내와 다르면 이 부분이 우선한다. 명령은 저장소 맨 위 폴더에서 실행한다.
+
+| 사용자의 말 | 할 일 |
+|---|---|
+| "report txt 줘", "report 뽑아", "결과 줘", "보고서 저장해" | 아래 **report 순서** 1~4 |
+| "진행률", "몇 개 했어", "현황", "status" | `git pull --ff-only` → `bash scripts/run.sh status` → 아래 **진행률 쓰는 법** |
+
+**report 순서**
+
+1. `git pull --ff-only`
+2. `bash scripts/run.sh report` (몇 분 걸린다. 명령 제한 시간은 10분 이상으로 둔다. 파일은 명령이 알아서 새로 저장한다.)
+3. 출력에서 `-short.txt`로 끝나는 경로를 찾는다. 이것이 사용자가 달라는 report txt다. 저장 위치: `$WORK/reports/<날짜>/report-<노드>-<시각>-short.txt`
+4. 아래 모양 그대로 답한다. 파일 내용은 옮겨 적거나 요약하지 않는다.
+
+```
+진행률: 완료/전체 (퍼센트) · 실행 중 N · 실패 N
+report: <-short.txt 전체 경로>
+```
+
+**진행률 쓰는 법**: 화면 맨 아래 `┃`로 시작하는 줄을 읽는다. `LEFT 97 of 100   RUNNING 2   DONE 3   FAILED 0`이면 전체는 `of` 뒤의 100, 완료는 `DONE` 뒤의 3이므로 `진행률: 3/100 (3%) · 실행 중 2 · 실패 0`이라고 쓴다. `ALL DONE 100 of 100`이면 `100/100 (100%)`이다. 이 줄이 없으면 숫자를 지어내지 말고 없다고 쓴다.
+
+**`git pull`**: 위 요청을 받을 때마다 먼저 하고, 오래 지켜보는 동안에는 한 시간에 한 번 한다. 실패하면 오류 한 줄을 알리고 지금 있는 코드로 다음 단계를 계속한다. `git reset`, `git stash`, `git checkout`으로 억지로 맞추지 않는다.
+
+**클러스터 노드가 아닌 곳**(`/group-volume`이 없음)에서는 새 report를 만들 수 없다. 그렇게 말하고, 진행률도 클러스터에서만 확인할 수 있다고 알린다.
+
+---
+
 # AGENTS.md: operator guide for sft-diffusion-rl
 
 > **Before editing** · Read this guide and the [project overview](./README.md). Follow any more specific instructions along the path to each target file. Check the working tree for existing edits and identify the relevant tests before making changes.
@@ -226,7 +255,7 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
 - Delete, move, rename or edit anything under `$WORK`: task outputs, checkpoints, `.leases`, `.failures`, `.workers`,
   logs, analysis, model cache. When disk is low, report the free space.
 - Create `COMPLETE.json`, a lease or `runs/STOP` by hand. A task is done only when its own worker wrote the marker.
-- Edit `configs/`, `data/`, `docs/`, `src/`, `scripts/` or `tests/`, or run `git pull`, `git checkout`, `git commit`.
+- Edit `configs/`, `data/`, `docs/`, `src/`, `scripts/` or `tests/`, or run `git checkout`, `git commit`. (`git pull --ff-only` is allowed, see the top of this guide.)
   Seeds, thresholds, the pilot rule and gate, the selection rule and the analysis are registered; changing one so
   that a task passes or a result differs is never yours to do. Code fixes come from the human.
 - Set `SDRL_WORK`, `SDRL_ALLOW_ANY_WORK`, `SDRL_PYTHON` or `PAIRS`, set `GPUS` to anything but a list the human gave
@@ -314,7 +343,7 @@ same, so a continued task gives the same rows as an uninterrupted one. `SDRL_SAV
 ### 8.2 Before the first check
 
 1. `git merge-base --is-ancestor 12f0aa8 HEAD; echo $?` in the checkout prints `0` when this code has the
-   continue-after-stop change. Any other number: report "this checkout is older than 12f0aa8"; do not pull.
+   continue-after-stop change. Any other number: run `git pull --ff-only` and check again; if it is still older, report "this checkout is older than 12f0aa8".
 2. `status --full` health: `<node> ... runs code X, this checkout is Y` names nodes on another commit. A node on
    code older than `6c2c0ed` starts a long Dream shard or evaluation from its beginning after every stop. Report those
    nodes at once; updating them is the human's step.
