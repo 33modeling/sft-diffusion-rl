@@ -21,7 +21,7 @@ LIMIT = int(float(os.environ.get("SHORT_REPORT_KB", "60")) * 1000)
 WIDTH = 400
 STATUS_SHARE = 0.1
 HEAD = re.compile(r"^(== (?!=)|={5} (?!END))\S")
-NEWEST = re.compile(r"sft-diffusion-v1\.\d|\bv(1[89]|[23]\d)\b|v1[01]_report\.txt")
+NEWEST = re.compile(r"sft-diffusion-v1\.\d|\bv(1[89]|[23]\d)\b|FILE paper/\S+\.txt ")
 STATUS = re.compile(r"^(== status|=+ STATUS|=+ UNFINISHED|== failures)")
 SKIP = re.compile(r"^(== (measured hours|grid\.json|.*intermediate records|generators|reward curves)"
                   r"|=+ COLLECT LOG|=+ FILE \S+\.(json|csv|dat|jsonl|tex) )")

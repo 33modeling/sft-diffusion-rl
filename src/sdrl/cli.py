@@ -91,6 +91,13 @@ def main(argv=None):
         from .status import code_version
         from pathlib import Path
         leases = Leases(ctx.runs)
+        try:   # network disk: read the completion records 32 at a time; done() and complete() keep them
+            from concurrent.futures import ThreadPoolExecutor
+            from .grid import build_queue
+            with ThreadPoolExecutor(32) as pool:
+                list(pool.map(lambda t: (ctx.done(t), ctx.complete(t["id"])), build_queue(ctx)))
+        except Exception:  # noqa: BLE001 - only a head start; the parts below report their own errors
+            pass
         parts = [f"== sft-diffusion-rl report {time.strftime('%Y-%m-%dT%H:%M:%S%z')} code "
                  f"{code_version(Path(__file__).resolve().parents[2])}", "", "== status"]
         try:
