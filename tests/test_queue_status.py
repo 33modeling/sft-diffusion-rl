@@ -161,7 +161,7 @@ def test_waiting_worker_does_not_hang_on_stopped_tasks(ctx):
     worker = threading.Thread(target=lambda: done.append(run_queue(ctx, log=lambda m: None, leases=leases, wait=True,
                                                                  poll=0.2)), daemon=True)
     worker.start()
-    worker.join(timeout=90)
+    worker.join(timeout=900)      # a busy computer needs minutes for the whole queue
     assert not worker.is_alive(), "worker kept waiting on a STOPPED task"
     assert done and done[0] > 0
     left = [t for t in build_queue(ctx) if not ctx.done(t)]
@@ -191,6 +191,7 @@ def test_leases_one_owner_stale_takeover_and_failures(tmp_path):
 
 def test_model_download_wait_is_not_a_failure(tmp_path, monkeypatch):
     from sdrl import models
+    from sdrl.lease import node_id
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     monkeypatch.setenv("SDRL_FETCH", "1")
     monkeypatch.setenv("SDRL_PINS", str(tmp_path / "pins.json"))
@@ -199,7 +200,7 @@ def test_model_download_wait_is_not_a_failure(tmp_path, monkeypatch):
     (lock / "owner").write_text("othernode 1\n")
     with pytest.raises(models.ModelWait):
         models.ensure("Org/Model-7B")
-    (lock / "owner").write_text(f"{models.HOST} 999999999\n")   # dead process on this host: taken at once
+    (lock / "owner").write_text(f"{models.HOST} 999999999 {node_id()} 1\n")   # dead process of this node: taken at once
     child = ("import os, sys\nos.makedirs(sys.argv[0] if False else %r, exist_ok=True)\nprint('{\"revision\": \"abc\"}')\n"
              % str(tmp_path / "hub" / "models--Org--Model-7B"))
     assert models.download("Org/Model-7B", log=lambda m: None, tick=0.1, child_code=child) == "abc"

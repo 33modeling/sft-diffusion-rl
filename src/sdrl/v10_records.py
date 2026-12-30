@@ -29,6 +29,7 @@ import hashlib
 import json
 
 from .grid import PAIR
+from .operations import measured_share, share_text
 from .util import mean, read_json, write_json
 from .v10 import (D_CONDITIONS, REPEAT, SOURCES, blocked, candidates, check_id, condition_seeds, enabled,
                   equation_groups, fnum, gen_parts, h2_inputs, judges, new_groups, pilot_parts, pilot_rows,
@@ -844,6 +845,7 @@ def records(ctx, values, result, base):
     if costs:
         write_csv(base / "costs.csv", costs[0], COST_FIELDS)
         out["costs"] = {"stages": costs[0], "speed": costs[1]}
+        part("cost_share", measured_share, ctx, lambda task: task.startswith("v10/"))
         part("tables", tables, ctx, base, settings, students, costs[0])
     track = part("track", track_rows, ctx, result.get("intermediate") or [])
     if track:
@@ -947,6 +949,7 @@ def text(r):
                             if v["remaining_tasks_with_measured_speed"] else ""))
         for k, v in c["speed"].items():
             lines.append(f"    speed {k}: {v['tasks']} finished tasks, measured / planned {fmt(v['measured_over_planned'])}")
+        lines.append("    measured: " + share_text(ok("cost_share")))
     lines.append(f"  files: {r['folder']}")
     return lines
 

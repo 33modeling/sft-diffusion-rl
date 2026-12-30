@@ -168,6 +168,9 @@ def restore(run, optimizer):
             restore_rng(state["rng"])
         run._validated = (slot, meta)
         run._snapshots = found
+        if name == "latest.next.json":      # a kill came between the weights and their record: publish it now, or
+            run.guard()                     # the next kill at that point would leave weights that no record names
+            write_json(folder / "latest.json", meta)
         if errors:
             print(f"Recovered {slot} update {step}: {', '.join(errors)}", flush=True)
         return rows, step

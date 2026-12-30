@@ -152,16 +152,19 @@ Layout of the default screen (drawn by the status code from invented records; ho
 - **Preparation lines** (until all preparation is done): the total, then one line per unfinished stage with its
   queue tasks per state, ending in `error: ...` (that error stopped the stage) or `waits for <stage>`.
 - **`idle (N nodes): <reason>`**: why live workers hold no task: `waiting for work: N wait for an earlier step, N
-  running elsewhere, N STOPPED after failures`; `parked after failures ...` (section 5.1); `queue complete`. `STOP REQUESTED` = the file `runs/STOP` exists.
+  running elsewhere, N STOPPED after failures`; `parked after failures ...` (section 5.1); `queue complete`. `other code
+  version: N running task(s) ...` = those nodes are busy with tasks this checkout does not list. `N finished task(s) made
+  with another version of the scorer / other settings` = results in use as they are, listed in the report. `STOP REQUESTED` = the file `runs/STOP` exists.
 - **needs attention**: `task id · node · kind · last error`; equal errors merge into `N tasks <kind> · error · nodes`.
-  Kinds: `STOPPED`, `restarts by itself`, `hung`. A `✗` line means the screen's own counts disagree.
+  Kinds: `STOPPED`, `restarts by itself`, `restarts from the same point` (started 3 times or more without saving more
+  than before), `hung`. A `✗` line means the screen's own counts disagree.
 - **nodes**: `working` = holds a running task; `idle` = live workers without a task; `silent` = holds a running task
   with no progress record for 30 min or no lease heartbeat for 5 min. Then one line per working node: its tasks as
   `preparation (<stage>)` or `<student> <dataset> (<step>)`; steps are SFT, SFT eval, RL, RL eval, curve.
 - **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 `, `v0.7 `, `v0.8 `, `v1.0 ` prefixes for follow-ups; finished
   rows fold into `finished (N stages)`). `finish` stays `unknown` until finished tasks give a measured speed.
 - **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
-  one of their own tasks on a GPU or restarting by itself; `+ N preparation tasks` = shared preparation on GPUs now,
+  one of their own tasks on a GPU (WAITING while it only waits for a new worker); `+ N preparation tasks` = shared preparation on GPUs now,
   so `RUNNING 0 + 64 preparation tasks` early in the run is normal. FAILED = experiments with a STOPPED task. Second
   line: until preparation is finished it ends with `· preparation N of M done (P%)`: while that number rises the
   run is working even when DONE does not move. Before that, the finish estimate, or `no node is working · start: ...`, `no task found ...`, or `ALL DONE ...`.
@@ -192,7 +195,7 @@ is safe to **read** (`cat`, `tail`, `grep`, `ls`); `.pt` files are binary, list 
 |---|---|
 | `runs/sdrl/<task id>/` | one queue task: `task.json`, `progress.json`, `COMPLETE.json` (the finished marker) and, by kind, `latest.pt` (training checkpoint), `partial.jsonl` (samples so far), `judgments.jsonl` (judge cache), `snapshots/u25.pt ...`, `adapter.pt`; `chunks.jsonl` (Dream batches) and `<name>.partial.jsonl` (evaluation responses) of a running task, saved about once an hour (`SDRL_SAVE_SECONDS`); another node continues from them |
 | `runs/.failures/<key>.json` | per failed task: `task`, `count`, `worker`, `time`, `error` (end of the traceback), `node_fault` / `node_faults` (failures the GPU check puts on the node, not in `count`); key = `sdrl__` + task id with `/` written as `~` |
-| `runs/.leases/<key>/owner.json`, `runs/.workers/*.json`, `runs/queue-logs/*.jsonl` | who runs a task now (worker = host:gpu:pid, start, last heartbeat); worker heartbeats with state and idle reason; finished tasks with measured hours |
+| `runs/.leases/<key>/owner.json`, `runs/.workers/*.json`, `runs/queue-logs/*.jsonl` | who runs a task now (worker = host:gpu:pid, start, last heartbeat); worker heartbeats with state and idle reason; finished tasks with the hours of the attempt that finished them (`$WORK/.h100-ops/attempts/` has every attempt) |
 | `runs/analysis/analysis.json`, `intermediate.jsonl` | the numbers behind the report |
 | `$WORK/logs/queue-<host>-gpu<ids>.log` | worker log; lines `start <id>`, `done  <id> in ...h`, `FAIL  <id> (n/2): <error>`, `WAIT  ...`, `LOST  ...`, `STALL ...`, `NODE FAULT ...`, `queue idle: ...`, `stopping this worker: ...` (section 5.1) |
 | `$WORK/logs/prefetch-<host>.log` | Model download log |
@@ -241,7 +244,12 @@ log ending in `stopping this worker`, `no task found`, or anything this guide do
 | What happens | What the queue does | Log line |
 |---|---|---|
 | a task fails once | the next try goes to another node when one is live, else to another GPU of this node; the second failure makes it STOPPED | `FAIL` |
-| a node dies | its tasks are taken over after 15 min | - |
+| a node dies | its tasks are taken over after 15 min; not a failure | - |
+| a worker dies by itself (SIGSEGV, SIGKILL of the memory limit) | its task gets one failure (`worker killed by signal N`; none when the worker had been asked to stop) and run.sh starts a new worker on that GPU, at most 3 times | `was killed by signal`, `a new worker takes over` |
+| the shared volume is full or does not answer | the worker waits and tries again; not a failure | `WAIT` |
+| one finished record stays unreadable while the volume works | after about 5 min the queue goes on without it; the task is not run again and what depends on it waits: report the file | `stays unreadable` |
+| a `COMPLETE.json` is damaged | the next worker keeps it as `COMPLETE.invalid.<id>.json` and runs the task again from what it saved | `was damaged` |
+| run.sh is started twice at once on a node | one worker per GPU (node-local lock); the second start follows the workers of the first | `another run.sh of this node` |
 | a task hangs (2 hours without progress or a file written) | the worker restarts and tests its GPU; with a good GPU the hang counts as one failure; the task continues from what it saved | `STALL` |
 | a GPU breaks while a task runs | after every failure or hang the worker drops its models and tests its GPUs. A broken one: the failure is recorded with `node_fault` and does not count against the task (unless GPUs on 3 nodes broke under it), the worker ends with exit code 5 and the task goes on from its last save elsewhere | `NODE FAULT`, `stopping this worker: broken GPU` |
 | CUDA of the worker process is spoiled (device-side assert) but its GPU is good | the failure counts and the worker process restarts itself | `the worker restarts` |
@@ -440,7 +448,7 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 | Part | Files in `src/sdrl/` | Tests in `tests/` |
 |---|---|---|
 | commands, `scripts/run.sh` | `cli.py` | `test_cli.py` |
-| queue, broken GPU, hangs, leases | `gpu_check.py` (same file in every cluster project: never edit it here alone), `grid.py` (`_run_queue`, `next_task`, `node_fault`, `Health`, `StallWatch`, `_after_restart`, `_rest`), `lease.py` (`left_to_others`, `record_failure`), `run.sh` (`good_gpus`, `live_workers`) | `test_gpu_node.py`, `test_gpu_check.py`, `test_broken_gpu.py`, `test_fixes_2026*.py`, `test_queue_status.py` |
+| queue, broken GPU, hangs, leases | `gpu_check.py` (same file in every cluster project: never edit it here alone), `grid.py` (`_run_queue`, `next_task`, `node_fault`, `Health`, `StallWatch`, `_after_restart`, `_rest`), `lease.py` (`gone`, `worker_ended`, `left_to_others`, `record_failure`), `storage.py`, `stopping.py`, `run.sh` (`good_gpus`, `live_workers`, `lock_gpu`, `worker_died`) | `test_gpu_node.py`, `test_past_holes.py`, `test_gpu_check.py`, `test_broken_gpu.py`, `test_fixes_2026*.py`, `test_queue_status.py` |
 | status screen | `status.py`, `status_box.py` | `test_status_box.py`, `test_status_compact.py` |
 | save and continue | `resume.py`, `train.py` | `test_resume.py` |
 | data, model downloads | `data.py`, `models.py` | `test_cli.py`, `test_local_models.py` |

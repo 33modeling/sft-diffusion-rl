@@ -7,6 +7,8 @@
   queue retry-failed    clear every failure record (a person, after fixing the cause)
   queue restart-failed  what run.sh does when it starts: STOPPED tasks get a fresh failure budget after newer code,
                         or at most twice under the same code; otherwise they stay STOPPED (Leases.restart_failures)
+  queue worker-ended    what run.sh does when a worker is gone: --pid gives its task back; prints "again" when it died by
+                        itself and work is left (Leases.worker_ended)
   analyze               runs/analysis/analysis.json
   report --out FILE     one text file: status, analysis H1-H4 with Holm, diversity tables, per-seed values,
                         generators, reward curves, GPU hours, failures
@@ -45,9 +47,12 @@ def main(argv=None):
     parser.add_argument("--root", default=".", help="repository root (paths in the config are relative to it)")
     sub = parser.add_subparsers(dest="command", required=True)
     queue = sub.add_parser("queue")
-    queue.add_argument("action", choices=["dry-run", "run", "worker", "status", "retry-failed", "restart-failed"])
+    queue.add_argument("action", choices=["dry-run", "run", "worker", "status", "retry-failed", "restart-failed", "worker-ended"])
     queue.add_argument("--wait", action="store_true")
     queue.add_argument("--require-complete", action="store_true", help=argparse.SUPPRESS)
+    queue.add_argument("--pid", type=int, help=argparse.SUPPRESS)          # worker-ended
+    queue.add_argument("--signal", type=int, default=None, help=argparse.SUPPRESS)
+    queue.add_argument("--asked", action="store_true", help=argparse.SUPPRESS)
     queue.add_argument("--gpus", type=int, default=None)
     queue.add_argument("--max-failures", type=int, default=2)
     queue.add_argument("--max-tasks", type=int, default=None)
@@ -80,6 +85,8 @@ def main(argv=None):
     from .grid import Context, load_config
     from .lease import Leases
     ctx = Context(load_config(args.config), root=args.root)
+    # only the queue waits for a volume that does not answer; a report leaves out what it cannot read (its status names it)
+    ctx.tolerant = args.command != "queue" or args.action == "worker-ended"
     if args.command == "analyze":
         from .analysis import report_text, write_analysis
         path, result = write_analysis(ctx, args.out)
@@ -90,7 +97,7 @@ def main(argv=None):
         from .analysis import report_text, write_analysis
         from .status import code_version
         from pathlib import Path
-        leases = Leases(ctx.runs)
+        leases = Leases(ctx.runs, read_only=True)
         try:   # network disk: read the completion records 32 at a time; done() and complete() keep them
             from concurrent.futures import ThreadPoolExecutor
             from .grid import build_queue
@@ -142,12 +149,18 @@ def main(argv=None):
     if args.action == "run":
         run_queue(ctx, max_tasks=args.max_tasks, stop_file=stop, gpus=gpus, log=lambda m: print(m, flush=True))
         return
-    leases = Leases(ctx.runs, max_failures=args.max_failures)
+    from . import storage
+    leases = storage.patient(lambda: Leases(ctx.runs, max_failures=args.max_failures, read_only=args.action == "status"),
+                             "start")
     leases.code = code_version(Path(__file__).resolve().parents[2])
     leases.repo = Path(__file__).resolve().parents[2]
     if args.action == "worker":
+        import faulthandler
         import signal
+        from . import stopping
         from .gpu_check import NODE_FAULT_EXIT
+        faulthandler.enable()               # a SIGSEGV or SIGABRT leaves the stack of every thread in the worker log
+        stopping.install(leases.stop_asked)
 
         def interrupt(signum, frame):   # first signal -> KeyboardInterrupt so the lease is released; a second one
             signal.signal(signal.SIGINT, signal.SIG_IGN)    # (Ctrl-C plus run.sh's TERM) must not abort the release
@@ -182,7 +195,15 @@ def main(argv=None):
         n = leases.restart_failures(Path(__file__).resolve().parents[2])
         print(f"STOPPED tasks at this start: {n['new_code']} tried again (newer code), {n['retried']} tried again "
               f"(same code, at most 2 times), {n['kept']} left STOPPED (same code failed again after 2 restarts: "
-              "fix the cause, then `bash scripts/run.sh retry-failed`)")
+              "fix the cause, push the fix and start bash scripts/run.sh again)")
+    elif args.action == "worker-ended":
+        from .grid import build_queue, live_max_gpus, stopped_closure
+        died = storage.patient(lambda: leases.worker_ended(args.pid, args.signal, args.asked), "end of a worker")
+        if died or (args.signal and not args.asked):
+            left = [t for t in build_queue(ctx) if not ctx.done(t)]
+            blocked = stopped_closure(left, leases, live_max_gpus(leases, gpus))
+            if any(t["id"] not in blocked for t in left):
+                print("again")
     else:
         from . import status as screen
         screen.COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"

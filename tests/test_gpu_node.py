@@ -44,6 +44,8 @@ def execute(ctx, t):
     (_dir / f"once-{name}").touch()
     if fault.startswith("break") and first:        # the GPU breaks while the task runs on it
         (_dir / f"broken-{_gpu.split(',')[0]}").touch()
+        if fault == "breakkill":
+            os.kill(os.getpid(), 9)
         if fault == "breakhang":
             while True:
                 time.sleep(0.1)
@@ -63,6 +65,11 @@ def execute(ctx, t):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         while True:
             time.sleep(0.1)
+    if fault == "segv" or fault == "segv1" and first:     # a crash inside a library: no Python error
+        import resource
+        import signal
+        resource.setrlimit(resource.RLIMIT_CORE, (1, 1))         # no core dump
+        os.kill(os.getpid(), signal.SIGSEGV)
     if fault == "slow":
         for _ in range(40):
             ctx.report(stage="sampling")
@@ -106,7 +113,7 @@ class Node:
         env = {**base, "PATH": f"{self.tmp}:{os.environ['PATH']}", "GROUP_VOLUME": str(self.tmp), "SDRL_PYTHON": str(self.py),
                "SDRL_USER": "test", "SDRL_WORK": str(self.work), "PYTHONPATH": str(ROOT / "tests/fake_gpu"),
                "FAKE_GPU": ",".join(f"{i}:{k}" for i, k in enumerate(kinds)), "FAKE_GPU_DIR": str(self.tmp),
-               "GPU_CHECK_SECONDS": "2", "GPU_CHECK_AGAIN": "0", "SDRL_SAVE_SECONDS": "0", "TEST_TASKS": tasks, **env}
+               "SDRL_LOCK_ROOT": str(self.tmp), "GPU_CHECK_SECONDS": "2", "GPU_CHECK_AGAIN": "0", "SDRL_SAVE_SECONDS": "0", "TEST_TASKS": tasks, **env}
         self.log = self.tmp / f"run{len(self.children)}.log"
         with open(self.log, "w") as log:
             p = subprocess.Popen(["bash", "scripts/run.sh"], cwd=self.repo, env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -285,7 +292,7 @@ def test_a_broken_node_leaves_the_queue_to_another(node):
         d.mkdir()
         (d / "hostname").write_text(f"#!/bin/sh\necho {host}\n")
         (d / "hostname").chmod(0o755)
-        runs.append((node.start([kind], tasks=tasks, TEST_HOST=host, FAKE_GPU_DIR=str(d),
+        runs.append((node.start([kind], tasks=tasks, TEST_HOST=host, FAKE_GPU_DIR=str(d), SDRL_LOCK_ROOT=str(d),
                                 PATH=f"{d}:{node.tmp}:{os.environ['PATH']}"), node.log, d / "starts"))
         wait_for((d / "starts").exists)
     codes = [p.wait(100) for p, *_ in runs]
@@ -450,3 +457,81 @@ def test_ctrl_c_leaves_no_hung_worker_behind(node):
     p.send_signal(signal.SIGTERM)
     assert p.wait(20) == 130 and "did not stop; killed" in node.text()
     assert node.left_behind() == []
+
+
+# ---------------------------------------------------------------- E. workers that die, two starts at once, the shell
+def test_a_worker_killed_by_its_task_costs_one_failure_and_is_replaced(node):
+    code, text = node.run(["ok"], tasks="t1=segv1")
+    assert code == 0 and node.done() == ALL, text
+    record = [s for s in node.starts() if s["id"] == "t1"][1]["record"]
+    assert record["count"] == 1 and "worker killed by signal 11 (SIGSEGV)" in record["error"]
+    assert "a new worker takes over (1 of at most 3)" in text and "Fatal Python error" in text
+    assert len({s["pid"] for s in node.starts()}) == 2
+
+
+def test_a_task_that_always_kills_its_worker_stops(node):
+    code, text = node.run(["ok"], tasks="t1=segv")
+    assert code != 0 and node.done() == ["t0", "t2", "t3", "t4"], text
+    assert node.failures()["t1"]["count"] == 2 and len([s for s in node.starts() if s["id"] == "t1"]) == 2
+
+
+def test_stopping_run_sh_during_the_check_after_a_death(node):
+    p = node.start(["later-hang"], tasks="t0=breakkill", GPU_CHECK_SECONDS="60")
+    wait_for(lambda: "was killed by signal 9" in node.text())
+    wait_for(lambda: [c for _, c in node.processes() if "import ctypes" in c])
+    began = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(40) == 130 and time.monotonic() - began < 10, node.text()
+    assert node.failures()["t0"]["count"] == 1 and not list(node.runs.glob(".leases/*")) and node.left_behind() == []
+
+
+def test_a_worker_that_was_asked_to_stop_costs_nothing(node):
+    """It hangs in a GPU call, so run.sh kills it: SIGKILL after TERM is no failure of the task."""
+    node.edit("configs/main.json", '"stall_minutes": 0.05', '"stall_minutes": 5')
+    p = node.start(["ok"], tasks="t0=deaf", SDRL_STOP_SECONDS="2")
+    wait_for(node.starts)
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(30) == 130 and "did not stop; killed" in node.text(), node.text()
+    assert node.failures() == {} and not list(node.runs.glob(".leases/*")) and node.left_behind() == []
+
+
+def test_two_starts_at_once_give_one_worker_per_gpu(node):
+    first, log = node.start(["ok", "ok"], tasks="t0=slow"), node.log
+    second = node.start(["ok", "ok"], tasks="t0=slow")
+    most = 0
+
+    def worker(pid):         # leads its own session; a child it is just forking still has its command line
+        try:
+            return os.getsid(pid) == pid and b"queue\0worker" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
+    while first.poll() is None or second.poll() is None:
+        most = max(most, sum(worker(pid) for pid, _ in node.processes()))
+        time.sleep(0.05)
+    text = log.read_text() + node.text()
+    assert (first.returncode, second.returncode) == (0, 0) and node.done() == ALL, text
+    assert most == 2 and "following it" in text
+    assert len(node.starts()) == len(ALL)
+
+
+def test_sh_instead_of_bash(node):
+    p = subprocess.run(["sh", "scripts/run.sh", "nonsense"], cwd=node.repo, capture_output=True, text=True,
+                       env={**os.environ, "SDRL_WORK": str(node.work), "GROUP_VOLUME": str(node.tmp), "SDRL_PYTHON": str(node.py)})
+    assert p.returncode == 2 and "Three commands" in p.stdout and "Syntax" not in p.stderr, p.stderr
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can write anywhere")
+def test_status_of_a_work_folder_that_cannot_be_written(node):
+    (node.runs / ".leases").mkdir()
+    (node.repo / "runs").symlink_to(node.runs)
+    folders = [node.runs / ".leases", node.runs, node.work]
+    try:
+        for f in folders:
+            f.chmod(0o555)
+        p = subprocess.run(["bash", "scripts/run.sh", "status"], cwd=node.repo, capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "SDRL_WORK": str(node.work), "GROUP_VOLUME": str(node.tmp), "SDRL_USER": "test",
+                                "SDRL_PYTHON": str(node.py), "PYTHONPATH": str(ROOT / "tests/fake_gpu"), "FAKE_GPU_DIR": str(node.tmp)})
+    finally:
+        for f in folders:
+            f.chmod(0o755)
+    assert p.returncode == 0 and "LEFT" in p.stdout, p.stdout + p.stderr

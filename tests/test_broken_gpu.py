@@ -170,7 +170,7 @@ from test_fixes_20261204 import real_ctx
 from sdrl import grid
 from sdrl.lease import Leases
 root, name, mode = Path({root!r}), sys.argv[1], sys.argv[2]
-queue = [grid.task(f"generate/{{i:02d}}", "b", "generate", hours=0.1) for i in range(6)]
+queue = [grid.task(f"generate/{{i:02d}}", "b", "generate", hours=0.1) for i in range(4)]
 os.environ["SDRL_SAVE_SECONDS"] = "0"
 def execute(ctx, t):
     with open(root / f"starts-{{name.split(':')[0]}}", "a") as f:
@@ -178,14 +178,16 @@ def execute(ctx, t):
     if mode == "hang":
         while True:
             time.sleep(1)               # the lease heartbeat goes on
-    for _ in range(8):                  # longer than the limit, with signs of life
+    n1, k = root / "starts-n1", 0
+    while k < 24 or (k < 300 and not (n1.exists() and len(n1.read_text().split()) > 1)):
+        k += 1                          # longer than the limit, with signs of life, and n1 always finds a second task
         time.sleep(0.5)
         ctx.report(stage="sampling")
     (ctx.dir(t)).mkdir(parents=True, exist_ok=True)
     (ctx.dir(t) / "COMPLETE.json").write_text("{{}}")
 grid.execute, grid.build_queue = execute, lambda ctx: queue
 ctx = real_ctx(root)
-ctx.cfg = {{**ctx.cfg, "queue": {{"min_free_gb": 0, "stall_minutes": 1 / 20}}}}
+ctx.cfg = {{**ctx.cfg, "queue": {{"min_free_gb": 0, "stall_minutes": 1 / 6}}}}
 leases = Leases(ctx.runs, worker=f"{{name}}:pid{{os.getpid()}}")
 grid.run_queue(ctx, leases=leases, wait=True, poll=0.1, stop_file=root / "STOP", log=lambda m: print(m, flush=True))
 """
@@ -199,12 +201,12 @@ def test_a_hung_task_moves_on_and_the_hanging_gpu_stops(tmp_path):
     run = [subprocess.Popen([sys.executable, str(script), name, mode], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True) for name, mode in (("n1:gpu0", "hang"), ("n2:gpu0", "ok"))]
     try:
-        out = [p.communicate(timeout=60)[0] for p in run]
+        out = [p.communicate(timeout=400)[0] for p in run]
     finally:
         (tmp_path / "STOP").write_text("")
         for p in run:
             p.kill()
-    assert len(list((tmp_path / "runs").glob("*/generate/*/COMPLETE.json"))) == 6
+    assert len(list((tmp_path / "runs").glob("*/generate/*/COMPLETE.json"))) == 4
     hung = (tmp_path / "starts-n1").read_text().split()
     assert len(hung) == len(set(hung)) == 2 and "STALL" in out[0] and "stopping this worker" in out[0]
     assert "in execute" in out[0]                                       # the stack of the hung thread

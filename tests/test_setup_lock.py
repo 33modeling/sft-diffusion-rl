@@ -130,3 +130,25 @@ def test_failing_setup_does_not_publish_and_releases(launcher):
     assert p.returncode == 17, text
     assert not (work / ".setup.lock").exists()
     assert not (work / ".setup.done").exists() and not (work / ".python").exists()
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_a_dead_setup_is_recognised_only_on_its_own_node(launcher, own):
+    """Two nodes can have the same host name: a process id that is unknown here says nothing about the other node."""
+    from sdrl.lease import node_id
+    work, start = launcher
+    lock = work / ".setup.lock"
+    lock.mkdir()
+    node = node_id() if own else "another-boot/pid:[1]"
+    (lock / "owner").write_text(f"{os.uname().nodename.split('.')[0]} token {node} 1 999999999\n")
+    (work / "release").touch()
+    p = start()
+    if own:                  # a fresh heartbeat of a process that is gone from this node: taken at once
+        text = p.communicate(timeout=6)[0]
+        assert p.returncode == 19 and "setup finished" in text, text
+        return
+    time.sleep(1.5)
+    assert p.poll() is None and "another-boot" in (lock / "owner").read_text()
+    os.utime(lock / "owner", (1, 1))         # its heartbeat stopped
+    text = p.communicate(timeout=6)[0]
+    assert p.returncode == 19 and "setup finished" in text, text

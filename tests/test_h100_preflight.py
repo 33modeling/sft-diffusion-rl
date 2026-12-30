@@ -87,7 +87,7 @@ esac
     sleep.chmod(0o755)
     def run(*action, gpus="0,1,2", status=0):
         env = dict(PATH=f"{tmp_path}:{os.environ['PATH']}", GROUP_VOLUME=str(tmp_path), SDRL_PYTHON=str(py),
-                   SDRL_USER="test", SDRL_WORK=str(work), GPUS=gpus, PAIRS="1", TEST_PY=sys.executable,
+                   SDRL_USER="test", SDRL_WORK=str(work), SDRL_LOCK_ROOT=str(tmp_path), GPUS=gpus, PAIRS="1", TEST_PY=sys.executable,
                    GPU_CHECK_AGAIN="0", CUDA_VISIBLE_DEVICES="", WORKER_RC=str(status))
         return subprocess.run(["bash", "scripts/run.sh", *action], cwd=repo, env=env, timeout=15,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

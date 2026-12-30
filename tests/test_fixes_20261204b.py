@@ -206,7 +206,7 @@ def test_worker_survives_a_dead_stdout(tmp_path, monkeypatch):
     assert grid.run_queue(ctx, leases=leases, log=broken) == 1
     assert not leases.held(queue[0])
     run = (ROOT / "scripts" / "run.sh").read_text()
-    assert "queue worker --wait ) \\\n      >>\"$logf\" 2>&1 &" in run and "tee -a" not in run
+    assert "( worker_process \"$ids\" ) >>\"$logf\" 2>&1 &" in run and "tee -a" not in run
     assert "--pid=" in run
 
 

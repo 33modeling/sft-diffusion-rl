@@ -42,11 +42,12 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 
-from . import gpu_check, models
-from .lease import host_of
-from . import h100_ops as ops, operations
-from .util import model_size, read_json, sha256_file, shuffled, stable_seed, tag, write_json, write_jsonl
+from . import gpu_check, models, storage
+from .lease import host_of, server_time
+from . import h100_ops as ops, h100_recovery as recovery, operations
+from .util import model_size, read_json, sha256_file, sha256_json, shuffled, stable_seed, tag, write_json, write_jsonl
 
 PAIR = "sdrl"
 GENERATORS = ("diffusion", "ar")
@@ -110,6 +111,53 @@ def task(id, block, kind, deps=(), hours=0., gpus=1, **params):
             "params": params}
 
 
+# The config sections a result of each kind is made from (the parameters of the task itself always count). A task of a
+# later version (v03 .. v11, planned) reads its own section too.
+SECTIONS = {"gen_sft": ("generator_sft", "generators"), "pilot_gen": ("generators", "pilot"), "judge": ("judge",),
+            "generate": ("generators", "generation"), "select": ("generation", "selection"), "sft": ("student_sft",),
+            "grpo": ("grpo",), "eval": ("eval",), "track": ("track", "eval"), "judge2": ("judge",)}
+SCORED = ("_gen", "_generate", "_tests", "_check", "_unsolved")
+SCORED_KINDS = {"pilot_gen", "generate", "select", "grpo", "eval", "track", "pd_gen", "pd_select"}
+
+
+def _plain(value):
+    """The settings without the notes for readers and without the planning estimates."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items() if not k.endswith("note") and k not in ("enabled", "estimates_hours")}
+    return value
+
+
+def result_versions(cfg, t):
+    """Hashes that go into the completion record of a task: of the settings its result is made from, and of the scorer
+    for the kinds that score answers. Older records have none and stay valid."""
+    names = list(SECTIONS.get(t["kind"], ()))
+    version = t["block"].split("-")[0]
+    names += [{"pd": "planned"}.get(version, version)] if version in cfg or version == "pd" else []
+    params = {k: v for k, v in t["params"].items() if k not in ("models", "optional")}
+    out = {"settings_sha256": sha256_json(json.loads(json.dumps({
+        "kind": t["kind"], "params": params, "sections": {k: _plain(cfg.get(k)) for k in names},
+        "dtype": (cfg.get("runtime") or {}).get("dtype")})))}
+    if t["kind"] in SCORED_KINDS or t["kind"].endswith(SCORED):
+        out["scorer_sha256"] = sha256_file(Path(__file__).with_name("scoring.py"))
+    return out
+
+
+def other_versions(ctx, tasks=None):
+    """{task id: what differs} for finished tasks recorded under other settings or another scorer than those of this
+    checkout. Their results stay in use; status and the report name them."""
+    out = {}
+    for t in build_queue(ctx) if tasks is None else tasks:
+        record = ctx.complete(t["id"])
+        if not record or not (record.get("settings_sha256") or record.get("scorer_sha256")):
+            continue
+        now = result_versions(ctx.cfg, t)
+        what = [name for name in ("settings", "scorer")
+                if record.get(f"{name}_sha256") and now.get(f"{name}_sha256") not in (None, record[f"{name}_sha256"])]
+        if what:
+            out[t["id"]] = what
+    return out
+
+
 def stale_annotation(id, record):
     """A Planned Diffusion annotate shard recorded under an older annotation prompt (pd-annotate-v2): not done and not a
     finished dependency until it is made again."""
@@ -133,7 +181,7 @@ class Context:
     def check_lease(self):
         """Raise LeaseLost when another worker took this task over (called before checkpoint and result writes)."""
         lease = getattr(self, "lease", None)
-        if lease is not None and not lease.check():
+        if lease is not None and not lease.check(wait=True):
             raise LeaseLost(f"lease of {lease.task['id']} taken over by another worker; stopping without writing")
 
     def report(self, **info):
@@ -143,8 +191,12 @@ class Context:
         self.sign = time.time()
         operations.progress(info.get("stage", "task"), info.get("done"), info.get("total"), saved=info.get("saved", False))
         if self.progress is not None:
+            stage, done = info.get("stage"), info.get("done")
+            if getattr(self, "_from", None) is None or self._from[0] != stage:
+                self._from = stage, done, time.time()     # where this attempt began: a resumed task does not start at 0
             try:
-                write_json(self.progress, {**info, "time": time.time()})
+                write_json(self.progress, {**info, "from": self._from[1], "from_time": self._from[2],
+                                           "time": time.time()})
             except OSError:
                 pass
 
@@ -169,39 +221,92 @@ class Context:
         cache = self.__dict__.setdefault("_done", set())
         if key in cache:
             return True
-        if (self.dir(t) / "COMPLETE.json").exists():
+        try:
+            record = self._read_record(t["id"])
+        except OSError as error:        # there, but not readable (rights, too many open files): not made again
+            if storage.fault(error) and getattr(self, "tolerant", False):
+                return False
+            self._wait_for(t["id"], error)
+            return True
+        if record is not None:
             if t.get("kind") in {"sft", "grpo", "gen_sft", "track", "eval"}:
-                try:
-                    if not operations.valid_record(self.dir(t), read_json(self.dir(t) / "COMPLETE.json")):
-                        return False
-                except (OSError, ValueError, KeyError, TypeError):
-                    return False
-            if t.get("kind") == "pd_annotate":       # annotations of an older prompt are made again (pd-annotate-v2)
-                try:
-                    if stale_annotation(t["id"], read_json(self.dir(t) / "COMPLETE.json")):
-                        return False
-                except (OSError, ValueError):
-                    return False
+                valid = self._valid(t["id"], record)
+                if not valid:
+                    return valid is None                 # None: a file stays unreadable, not made again either
+            if t.get("kind") == "pd_annotate" and stale_annotation(t["id"], record):
+                return False                         # annotations of an older prompt are made again (pd-annotate-v2)
             if t["id"].startswith("v10/pilot/"):     # cut short by the first early-stop rule of v1.0: continued
                 from .v10 import reopened
                 if reopened(self, t["id"]):
                     return False
             cache.add(key)
+            self.__dict__.setdefault("_complete", {}).setdefault(t["id"], record)     # read once
             return True
         return False
+
+    def _read_record(self, id):
+        """The completion record of a task, or None when there is none or it is damaged (cut off by a crash or a full
+        disk, or of another task). Raises when it cannot be read: that is neither missing nor damaged."""
+        path = self.runs / PAIR / id / "COMPLETE.json"
+        try:
+            record = recovery.io_retry(lambda: read_json(path))
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            return None
+        return record if isinstance(record, dict) and record.get("task", id) == id else None
+
+    def _wait_for(self, id, error, tries=20):
+        """Raises when the volume does not answer (the queue waits and asks again). Returns for any other error, and after
+        `tries` times on a volume that does take new files: then only this file is bad and must not stop every worker."""
+        if not storage.fault(error):
+            return
+        seen = self.__dict__.setdefault("_faults", {})
+        seen[id] = seen.get(id, 0) + 1
+        if seen[id] <= tries:
+            raise error
+        try:
+            server_time(self.runs)
+        except OSError:
+            raise error from None
+        if seen[id] == tries + 1:
+            getattr(self, "log", print)(f"{id}: its record stays unreadable ({error}) while the volume works; the task is "
+                                        "left alone and what depends on it waits")
+
+    def _valid(self, id, record):
+        """The files of the record are as it says; None when a file stays unreadable (_wait_for). A volume that does not
+        answer raises: finished work is not undone."""
+        try:
+            return recovery.io_retry(lambda: operations.valid_record(self.runs / PAIR / id, record))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if storage.fault(error) and not getattr(self, "tolerant", False):
+                return self._wait_for(id, error)
+            return False
+
+    def drop_damaged(self, t):
+        """Move a damaged completion record out of the way (only the owner of the lease calls this): the task runs
+        again from what it saved. Returns the new name, or None when nothing was damaged."""
+        path = self.dir(t) / "COMPLETE.json"
+        try:
+            if not path.exists() or self._read_record(t["id"]) is not None:
+                return None
+        except OSError as error:
+            if storage.fault(error):
+                raise
+            return None
+        kept = path.with_name(f"COMPLETE.invalid.{uuid.uuid4().hex[:8]}.json")
+        os.replace(path, kept)
+        return kept
 
     def complete(self, id):
         cache = self.__dict__.setdefault("_complete", {})
         if id in cache:
             return cache[id]
-        path = self.runs / PAIR / id / "COMPLETE.json"
-        if not path.exists():
-            return None
         try:
-            record = read_json(path)
-            if not operations.valid_record(path.parent, record):
-                return None
-        except (OSError, ValueError, KeyError, TypeError):
+            record = self._read_record(id)
+        except OSError as error:
+            if not getattr(self, "tolerant", False):
+                self._wait_for(id, error)
+            return None
+        if record is None or not self._valid(id, record):
             return None
         if stale_annotation(id, record):      # same rule as done(): an older annotate shard is not a finished dep
             return None
@@ -781,6 +886,8 @@ def run_queue(ctx, *, max_tasks=None, log=print, stop_file=None, leases=None, wa
         return _run_queue(ctx, max_tasks=max_tasks, log=log, stop_file=stop_file, leases=leases, wait=wait, poll=poll,
                           gpus=gpus)
     finally:  # also on Ctrl-C / SIGTERM, so status does not show a stopped worker as live
+        for lease in list(leases.taken):     # stopped while it waited for the volume between the claim and the task
+            lease.release()
         fault = getattr(ctx, "node_fault", None)
         leases.beat_worker("stopped", gpus=gpus, reason=f"GPU fault: {fault}" if fault else None)
 
@@ -1051,7 +1158,7 @@ def _after_restart(ctx, leases, health, log):
     Records the failure and gives the lease back. Returns the fault of the GPU or None."""
     t, kind, message = health.open or (None, "Stalled", "a task hung")
     health.open = None
-    lease = leases.adopt(t) if t is not None and leases is not None else None
+    lease = storage.patient(lambda: leases.adopt(t), t["id"], log) if t is not None and leases is not None else None
     try:
         error = {"Stalled": Stalled, "Spoiled": Spoiled}[kind](message)
         fault = node_fault(ctx, error)
@@ -1104,13 +1211,18 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
     health = Health.load()
     checked = None      # the tasks of the current row of failures when the GPU was checked last
     ctx.log = log
+    if leases is not None:
+        leases.log = log
+
+    def patient(call, what="queue scan"):
+        return storage.patient(call, what, log)
     if health.open or health.stalled:   # this process was restarted: a task hung or spoiled its CUDA
         ctx.node_fault = _after_restart(ctx, leases, health, log)
     while max_tasks is None or finished < max_tasks:
         if getattr(ctx, "node_fault", None):
             log(f"stopping this worker: broken GPU ({ctx.node_fault}); it takes no other task")
             break
-        if stop_file and Path(stop_file).exists():
+        if stop_file and patient(Path(stop_file).exists):
             log(f"stop file {stop_file} found; stopping")
             break
         if leases is not None:
@@ -1139,39 +1251,45 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
                     "(details: runs/.failures/)")
             closed = health.families
             resting = len(closed) >= health.MAX_STREAK      # three kinds failed: no fourth
-        tasks = build_queue(ctx)
-        t = None if resting else next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=health.avoid, closed=closed,
-                                           recent=health.recent)
+        tasks = patient(lambda: build_queue(ctx))
+        t = None if resting else patient(lambda: next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=health.avoid,
+                                                           closed=closed, recent=health.recent))
         if t is None and closed:
-            state = _rest(ctx, tasks, leases, health, gpus=gpus, poll=poll, log=log)
+            state = patient(lambda: _rest(ctx, tasks, leases, health, gpus=gpus, poll=poll, log=log))
             if state == "stop":
                 break
             if state == "wait":
                 skip.clear()
                 continue
             if state == "go on":
-                t = next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=health.avoid, recent=health.recent)
+                t = patient(lambda: next_task(ctx, tasks, leases, skip, gpus=gpus, avoid=health.avoid,
+                                              recent=health.recent))
         if t is None and getattr(ctx, "time_deferred", False):
             log("queue deferred: insufficient time before the allocation ends; resume on a new node")
             break
         if leases is not None and t is None:
-            leases.beat_worker("idle", gpus=gpus, reason=idle_reason(ctx, tasks, leases, gpus))
+            leases.beat_worker("idle", gpus=gpus, reason=patient(lambda: idle_reason(ctx, tasks, leases, gpus)))
         lease = None
         if t is not None and leases is not None:
             try:
-                lease = leases.acquire(t)
+                lease = patient(lambda: leases.acquire(t), f"lease of {t['id']}")
             except OSError as error:
                 log(f"lease error on {t['id']}: {error}")
             if lease is None:
                 skip.add((t["pair"], t["id"]))
                 continue
-            if ctx.done(t):
+            if patient(lambda: ctx.done(t)):
                 lease.release()
                 continue
+            damaged = patient(lambda: ctx.drop_damaged(t))
+            if damaged:
+                log(f"{t['id']}: its completion record was damaged and is kept as {damaged.name}; the task runs again "
+                    "from what it saved")
         if t is None:
-            waiting = [x for x in tasks if not ctx.done(x)]
-            running = leases.live() if leases is not None else []
-            blocked = stopped_closure(waiting, leases, live_max_gpus(leases, gpus) if leases is not None else None)
+            waiting = patient(lambda: [x for x in tasks if not ctx.done(x)])
+            running = patient(leases.live) if leases is not None else []
+            blocked = patient(lambda: stopped_closure(waiting, leases,
+                                                      live_max_gpus(leases, gpus) if leases is not None else None))
             runnable = [x for x in waiting if x["id"] not in blocked]
             if wait and (running or skip or any(x["gpus"] <= gpus for x in runnable)):
                 log(f"waiting: {len(running)} task(s) running elsewhere, {len(waiting)} unfinished")
@@ -1212,13 +1330,21 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
         except Exception as error:  # noqa: BLE001 - recorded, then the worker moves on
             if leases is None:
                 raise
+            if storage.fault(error):
+                log(f"WAIT  {t['id']}: storage error {storage.fault(error)}; other tasks first, then again (not counted "
+                    "as a failure)")
+                skip.add((t["pair"], t["id"]))
+                drop_models(ctx, error)
+                lease.release()       # before the pause: another node may have a volume that answers
+                time.sleep(poll)
+                continue
             if watch is not None:
                 watch.stop()          # the check of a hanging GPU takes minutes and is not a stall
             fault = node_fault(ctx, error)     # with the models of the task dropped
             # a device-side assert is a bug of the task, not a word about the GPU, which passed the check
             device = device_error(error) and "device-side assert" not in str(error)
             spoiled = None if fault else own_cuda(ctx)
-            owned = lease.check()     # the checks take minutes: another worker may have the task by now
+            owned = lease.check(wait=True)     # the checks take minutes: another worker may have the task by now
             if spoiled:
                 log(f"FAIL  {t['id']}: {type(error).__name__}: {error}; the GPU check passes but CUDA of this process "
                     f"does not work any more ({spoiled}): the worker restarts"
@@ -1259,15 +1385,16 @@ def _run_queue(ctx, *, max_tasks, log, stop_file, leases, wait, poll, gpus):
         if leases is not None:
             leases.clear_done(t)
         logs = ctx.runs / "queue-logs"
-        logs.mkdir(exist_ok=True)
         name = (leases.worker if leases is not None else "local").replace("/", "_").replace(":", "_")
-        with open(logs / f"{name}.jsonl", "a") as handle:   # one file per worker: appends from several NFS
-                                                             # clients to one file can overwrite each other
-            handle.write(json.dumps({"task": t["id"], "hours": hours, "gpus": t["gpus"], "est_hours": t["hours"],
-                                     "block": t["block"],
-                                     "worker": leases.worker if leases is not None else None,
-                                     "peak_gpu_gb": peak,
-                                     "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
+        row = json.dumps({"task": t["id"], "hours": hours, "gpus": t["gpus"], "est_hours": t["hours"],
+                          "block": t["block"], "worker": leases.worker if leases is not None else None,
+                          "peak_gpu_gb": peak, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n"
+
+        def note():
+            logs.mkdir(exist_ok=True)
+            with open(logs / f"{name}.jsonl", "a") as handle:   # one file per worker: appends from several NFS
+                handle.write(row)                               # clients to one file can overwrite each other
+        patient(note, "queue log")
         finished += 1
     return finished
 
@@ -1336,7 +1463,11 @@ def _peak_gpu_gb():
 def status(ctx, leases=None, *, now=None, log_dir=None):
     """The status task model (status.task_model): one record per task, workers, speeds, time left."""
     from .status import task_model
-    model = task_model(ctx, leases, now=now, log_dir=log_dir)
+    before, ctx.tolerant = getattr(ctx, "tolerant", False), True     # a screen shows what it can read; the queue waits
+    try:
+        model = task_model(ctx, leases, now=now, log_dir=log_dir)
+    finally:
+        ctx.tolerant = before
     model["ctx"] = ctx
     operations.publish(ctx, model)
     return model
@@ -1412,7 +1543,7 @@ def _execute(ctx, t):
     if free < need:
         raise LowDisk(f"only {free:.1f} GB free under {out}; need {need} GB")
     write_json(out / "task.json", t)
-    ctx.progress = out / "progress.json"
+    ctx.progress, ctx._from = out / "progress.json", None
     ctx.report(stage="loading")
     run = {"data": run_data, "gen_sft": run_gen_sft, "pilot_gen": run_pilot_gen, "judge": run_judge,
            "pilot_decide": run_pilot_decide, "pilot_final": run_pilot_final, "generate": run_generate,
@@ -1437,6 +1568,7 @@ def _execute(ctx, t):
         if node_fault(ctx, error):
             _forget_v10_check(ctx, t)
             raise error
+    result = {**result, **result_versions(ctx.cfg, t)}
     checks = operations.seal(t, result, out)
     ctx.check_lease()
     write_json(out / "COMPLETE.json", {**result, **checks, "task": t["id"], "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")})

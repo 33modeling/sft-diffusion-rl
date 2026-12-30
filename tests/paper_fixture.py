@@ -12,7 +12,7 @@ CHOSEN = {"diffusion": "dream-entropy-at1-t0.6", "ar": "ar-t1", "ar_prime": "ar-
 
 def plant(c, tid, value):
     from sdrl.util import write_json
-    write_json(c.runs / "sdrl" / tid / "COMPLETE.json", value)
+    write_json(c.runs / "sdrl" / tid / "COMPLETE.json", {**value, "task": tid})
 
 
 def curve(base, n):

@@ -10,7 +10,7 @@ from pathlib import Path
 import threading
 import time
 
-from . import h100_ops as ops, h100_recovery as rec
+from . import h100_ops as ops, h100_recovery as rec, storage
 from .util import read_json, sha256_file, sha256_json, write_json
 
 
@@ -67,6 +67,72 @@ def before_save():
     active = _current.get()
     if active is not None:
         active[1].check_lease()
+
+
+def _attempt_rows(folder):
+    rows = [ops.read(p) for p in folder.glob("*.json")]
+    return sorted((r for r in rows if r.get("task")), key=lambda r: ops._num(r.get("started"), 0))
+
+
+def starts_without_progress(ctx, task_id):
+    """How many times in a row the task was started (h100_ops keeps one record per attempt) without saving more than
+    was saved before. An interruption is no failure, so nothing else shows a task that never gets anywhere."""
+    key = ops._digest([PROJECT, str(task_id)])
+    try:
+        rows = _attempt_rows(work(ctx) / ".h100-ops" / "attempts" / key[:2] / key)
+    except OSError:
+        return 0
+    count, saved = 0, {}
+    for row in rows:
+        if row.get("state") == "skipped":       # a model or the disk was not ready: no work was done
+            continue
+        if row.get("state") == "done":
+            count, saved = 0, {}
+            continue
+        count += 1
+        stage, step = row.get("saved_stage"), ops._num(row.get("saved_step"), 0)
+        if step > saved.get(stage, 0):
+            saved[stage] = step
+            count = 0
+    return count
+
+
+def unfinished_hours(ctx):
+    """({task: GPU hours of its attempts that ended without a result}, every task with attempt records). A queue-log
+    row has only the hours of the attempt that finished the task."""
+    lost, seen = {}, set()
+    for folder in sorted((work(ctx) / ".h100-ops" / "attempts").glob("*/*")):
+        for row in _attempt_rows(folder):
+            seen.add(row["task"])
+            alive = row.get("state") == "running" and time.time() - ops._num(row.get("heartbeat"), 0) < 900
+            if row.get("state") not in ("done", "skipped") and not alive:
+                lost[row["task"]] = lost.get(row["task"], 0.) + (
+                    ops._num(row.get("elapsed"), 0.) * ops._num(row.get("gpus"), 1) / 3600)
+    return lost, seen
+
+
+def measured_share(ctx, wanted=lambda task: True):
+    """What the measured GPU hours leave out: {"finished": tasks in the queue logs, "all_attempts": those of them whose
+    earlier attempts were recorded too, "unfinished_gpu_hours": hours of attempts that ended without a result}."""
+    logged = set()
+    for log in sorted((ctx.runs / "queue-logs").glob("*.jsonl")):
+        for line in log.read_text().splitlines():
+            try:
+                logged.add(json.loads(line).get("task"))
+            except (ValueError, AttributeError):
+                continue
+    lost, seen = unfinished_hours(ctx)
+    logged = {t for t in logged if t and wanted(t)}
+    return {"finished": len(logged), "all_attempts": len(logged & seen),
+            "unfinished_gpu_hours": sum(h for t, h in lost.items() if wanted(t))}
+
+
+def share_text(share):
+    if not share:
+        return "attempts that ended without a result are not in these hours"
+    return (f"not in these hours: {share['unfinished_gpu_hours']:.1f} GPU hours of attempts that ended without a result. "
+            f"Every attempt is recorded for {share['all_attempts']} of {share['finished']} finished tasks; for the others "
+            "only the attempt that finished was measured, so their hours are a lower bound")
 
 
 def checkpoint_cost(seconds, size):
@@ -225,7 +291,9 @@ def valid_record(folder, record):
             stat = path.stat()
             if stat.st_size != size or (stat.st_mtime_ns != modified and sha256_file(path) != digest):
                 return False
-        except OSError:
+        except OSError as error:
+            if storage.fault(error):         # the volume does not answer: that says nothing about the file
+                raise
             return False
     return True
 

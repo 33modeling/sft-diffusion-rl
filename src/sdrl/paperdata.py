@@ -391,7 +391,8 @@ def compute(ctx):
             e["seeds"] = len(e["seeds"])
     for b in shared.values():
         b.pop("_ids")
-    return {"runs": runs, "shared": shared, "tasks_not_in_queue": unknown}
+    from .operations import measured_share
+    return {"runs": runs, "shared": shared, "tasks_not_in_queue": unknown, "share": measured_share(ctx)}
 
 
 # ---------------------------------------------------------------- ZERO
@@ -650,7 +651,7 @@ def text(r):
                              f"{num(s['share_above_reference'], 3)}")
 
     lines.append("-- COMPUTE: measured GPU hours of the finished tasks per study and condition (all seeds together; "
-                 "attempts that failed are not in the logs)")
+                 "a task counts with the attempt that finished it)")
     v = r.get("compute")
     if not failed(lines, "COMPUTE", v):
         if not v["runs"] and not v["shared"]:
@@ -664,6 +665,9 @@ def text(r):
             again = e.get("runs", e["tasks"]) - e["tasks"]
             lines.append(f"COMPUTE shared {block} gpu_hours {e['gpu_hours']:.1f} tasks {e['tasks']}"
                          + (f" runs {e['runs']} (repeated {again}; hours include them)" if again else ""))
+        if v["runs"] or v["shared"]:
+            from .operations import share_text
+            lines.append("COMPUTE " + share_text(v.get("share")))
         if v["tasks_not_in_queue"]:
             lines.append(f"COMPUTE log rows of tasks that are not in the queue now: {v['tasks_not_in_queue']} (counted "
                          "under their block)")

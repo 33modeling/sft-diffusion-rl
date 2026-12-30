@@ -17,11 +17,14 @@ by Dream with trust_remote_code) are part of the snapshot."""
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
 import threading
 import time
+
+from . import lease
 
 HOST = socket.gethostname().split(".")[0]
 
@@ -92,19 +95,21 @@ def pin_key(repo, revision):
 
 
 def _lock_stale(lock, stale):
+    """The owner died on this very node, or nobody touched the lock for `stale` seconds by the clock of the file
+    server. An owner without a node identity (older code) counts by age alone: host names repeat."""
     try:
         owner = (lock / "owner").read_text().split()
     except OSError:
         owner = []
-    if len(owner) == 2 and owner[0] == HOST:
-        try:
-            os.kill(int(owner[1]), 0)
-        except (ProcessLookupError, ValueError):
-            return True
-        except PermissionError:
-            pass
+    if len(owner) == 4 and owner[1].isdigit() and owner[3].isdigit() and lease.gone(
+            {"pid": int(owner[1]), "node": owner[2], "start": int(owner[3])}):
+        return True
     try:
-        age = time.time() - max((lock / "owner").stat().st_mtime, lock.stat().st_mtime)
+        now = lease.server_time(lock.parent)
+    except OSError:
+        now = time.time()
+    try:
+        age = now - max((lock / "owner").stat().st_mtime, lock.stat().st_mtime)
     except OSError:
         return True
     return age > stale
@@ -114,7 +119,7 @@ def _take(lock, stale):
     for _ in range(2):
         try:
             lock.mkdir()
-            (lock / "owner").write_text(f"{HOST} {os.getpid()}\n")
+            (lock / "owner").write_text(f"{HOST} {os.getpid()} {lease.node_id()} {lease.pid_start(os.getpid())}\n")
             return True
         except FileExistsError:
             if not _lock_stale(lock, stale):
@@ -302,21 +307,70 @@ def record_pin(repo, revision):
             pass
 
 
-def local(repo):
-    """Directory of a copy of `repo` already on the cluster, or None: <root>/<name>, <root>/<org>/<name> or
-    <root>/<org>--<name> with a config.json and weights, root = SDRL_LOCAL_MODELS (run.sh: /group-volume/models).
-    Such a copy is used as it is (no download, no revision check)."""
+SHARD = re.compile(r"-\d+-of-\d+\.")
+_said = set()
+
+
+def missing_weights(folder):
+    """Weight files of a model folder that are missing or empty ([]: all there). One complete format (safetensors or
+    bin) is enough."""
+    folder = Path(folder)
+
+    def there(name):
+        try:
+            return (folder / name).stat().st_size > 0
+        except OSError:
+            return False
+    if there("model.safetensors") or there("pytorch_model.bin"):
+        return []
+    lacking = None
+    for index in sorted(folder.glob("*.index.json")):
+        try:
+            names = sorted(set(json.loads(index.read_text())["weight_map"].values())) or [index.name]
+            gone = [n for n in names if not there(n)] if names != [index.name] else names
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            gone = [index.name]
+        if not gone:
+            return []
+        if lacking is None or len(gone) < len(lacking):
+            lacking = gone
+    if lacking is not None:
+        return lacking
+    if any(there(p.name) and not SHARD.search(p.name) for ending in ("*.safetensors", "*.bin") for p in folder.glob(ending)):
+        return []       # one weight file under another name
+    return ["model.safetensors"]
+
+
+def _copies(repo):
+    """Folders where a cluster copy of `repo` may be, those with a config.json."""
     root = os.environ.get("SDRL_LOCAL_MODELS")
     if not root or not is_hub_id(repo):
-        return None
+        return []
     org, name = repo.split("/", 1)
+    out = []
     for d in (Path(root) / name, Path(root) / org / name, Path(root) / f"{org}--{name}"):
         try:
-            if (d / "config.json").is_file() and (any(d.glob("*.safetensors")) or any(d.glob("*.bin"))):
-                return str(d)
+            if (d / "config.json").is_file():
+                out.append(d)
         except OSError:
             pass
-    return None
+    return out
+
+
+def say_incomplete(repo, log=print):
+    """Name cluster copies that are passed over because weights are missing (a copy still running or cut off); once."""
+    for d in _copies(repo):
+        gone = missing_weights(d)
+        if gone and str(d) not in _said:
+            _said.add(str(d))
+            log(f"{repo}: {d} is incomplete ({len(gone)} weight file(s) missing or empty, first {gone[0]}); not used")
+
+
+def local(repo):
+    """Directory of a copy of `repo` already on the cluster, or None: <root>/<name>, <root>/<org>/<name> or
+    <root>/<org>--<name> with a config.json and every weight file its index names, root = SDRL_LOCAL_MODELS (run.sh: /group-volume/models).
+    Such a copy is used as it is (no download, no revision check)."""
+    return next((str(d) for d in _copies(repo) if not missing_weights(d)), None)
 
 
 def where(repo):
@@ -328,6 +382,7 @@ def ensure(repo, revision=None, *, log=print):
     """Revision to load `repo` at (None for a cluster copy); downloads it first when missing (SDRL_FETCH=1 only)."""
     if local(repo):
         return None
+    say_incomplete(repo, log)
     if not enabled() or not is_hub_id(repo):
         return revision
     done = ready(repo)

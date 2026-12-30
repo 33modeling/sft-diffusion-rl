@@ -517,6 +517,7 @@ class Killed(RuntimeError):
 
 
 def test_killed_generation_shard_continues_with_the_same_rows(tiny, tmp_path, capsys):
+    from sdrl.util import sha256_file
     from sdrl.grid import build_queue, execute
     from sdrl.measure import read_rows
     ready = lambda t: t["kind"] in ("data", "v10_check")   # noqa: E731
@@ -555,7 +556,8 @@ def test_killed_generation_shard_continues_with_the_same_rows(tiny, tmp_path, ca
         assert f"sampling continues: {len(saved)} of 8 responses were saved before the restart" in capsys.readouterr().out
         assert sum(n for _, n, _ in fresh.model.seen) == 8 - len(saved)               # only the missing blocks are drawn
         assert read_rows(out / "samples.jsonl.gz") == read_rows(whole.runs / "sdrl" / tid / "samples.jsonl.gz")
-        assert done["rows_sha256"] == whole.complete(tid)["rows_sha256"] and not (out / "partial.jsonl").exists()
+        # the gzip header holds the second of writing, so the two files may differ while their rows are equal
+        assert done["rows_sha256"] == sha256_file(out / "samples.jsonl.gz") and not (out / "partial.jsonl").exists()
 
 
 def test_unusable_pilot_setting_stops_early_and_reference_setting_fails(tiny, tmp_path):

@@ -29,8 +29,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import stats
-from .grid import PAIR, all_studies, build_queue, label, studies
+from . import operations, stats
+from .grid import PAIR, all_studies, build_queue, label, other_versions, studies
 from .util import mean, read_json, write_json
 
 METRICS = {"pass@1": ("pass@1", 100.), "auc": ("pass@k_auc", 1.), "pass@16": (None, 100.),
@@ -235,6 +235,8 @@ def analyze(ctx):
     out["intermediate"] = intermediate(ctx)
     out["intermediate_check"] = check_intermediate(out["intermediate"], cfg)
     out["gpu_hours"] = gpu_hours(ctx)
+    out["gpu_hours_share"] = operations.measured_share(ctx)
+    out["other_versions"] = other_versions(ctx)
     out["planned"] = planned_analysis(ctx, values, alpha)
     from . import v03, v04
     out["v03"] = v03.analysis(ctx, values, alpha)
@@ -660,6 +662,21 @@ def gpu_hours(ctx):
 
 
 # ---------------------------------------------------------------- text
+def version_text(other):
+    """Finished tasks recorded under other settings or another scorer than this checkout; their numbers are in the
+    tables above as they were measured."""
+    if not other:
+        return []
+    lines = ["\n== results of other versions (in the tables above, not measured again)"]
+    for name, text in (("scorer", "scored by another version of src/sdrl/scoring.py"),
+                       ("settings", "made under other settings than this checkout has")):
+        ids = sorted(i for i, what in other.items() if name in what)
+        if ids:
+            lines.append(f"  {len(ids)} finished task(s) {text}: " + ", ".join(ids[:20])
+                         + (f", ... {len(ids) - 20} more" if len(ids) > 20 else ""))
+    return lines
+
+
 def fmt(v, digits=2):
     return "-" if v is None else (f"{v:.{digits}f}" if isinstance(v, float) else str(v))
 
@@ -845,6 +862,8 @@ def report_text(result):
         runs = v.get("runs", v["tasks"])
         extra = f"  ({runs} runs, {runs - v['tasks']} repeated)" if runs != v["tasks"] else ""
         lines.append(f"  {b:<12} {v['tasks']:5d} {v['gpu_hours']:9.1f} {v['planned']:9.1f}{extra}")
+    lines.append("  " + operations.share_text(result.get("gpu_hours_share")))
+    lines += version_text(result.get("other_versions") or {})
     return "\n".join(lines) + "\n"
 
 
