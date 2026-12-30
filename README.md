@@ -84,7 +84,7 @@ heartbeats; a task of a dead node is resumed by another from its last checkpoint
 code; after that it stays STOPPED until newer code is started. (Before 12-16 every start cleared all
 failure records; with nodes restarting all the time, two code bugs then reran for six days without one finished task.)
 run.sh tests every GPU before it starts workers and leaves broken ones out; a failure on a GPU that breaks later is not
-counted against its task (AGENTS.md, section 5.1).
+counted against its task (`docs/OPERATOR.md`, section 5.1).
 
 ## Where things go
 

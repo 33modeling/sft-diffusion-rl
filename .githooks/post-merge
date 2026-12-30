@@ -1,0 +1,4 @@
+#!/bin/sh
+# After every git pull: show the guide, so that whoever pulled reads the current one.
+echo "===== AGENTS.md (새로 받은 지침, 이대로 일한다) ====="
+cat "$(git rev-parse --show-toplevel)/AGENTS.md"

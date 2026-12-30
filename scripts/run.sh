@@ -23,6 +23,7 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO"
+git -C "$REPO" config --get core.hooksPath >/dev/null 2>&1 || git -C "$REPO" config core.hooksPath .githooks 2>/dev/null || true   # .githooks/post-merge shows AGENTS.md
 [ -f "$REPO/.cluster_env.local.sh" ] && . "$REPO/.cluster_env.local.sh"
 ACTION=${1:-all}
 GV=${GROUP_VOLUME:-/group-volume}
