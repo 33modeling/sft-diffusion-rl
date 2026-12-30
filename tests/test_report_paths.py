@@ -68,7 +68,7 @@ esac
 """)
     py.chmod(0o755)
     env = dict(PATH=os.environ["PATH"], GROUP_VOLUME=str(tmp_path), SDRL_PYTHON=str(py),
-               SDRL_USER="test", SDRL_WORK=str(work), SDRL_LOCK_ROOT=str(tmp_path), GPUS="0", PAIRS="0")
+               SDRL_USER="test", SDRL_WORK=str(work), SDRL_LOCK_ROOT=str(tmp_path), SDRL_ALLOW_ANY_WORK="1", GPUS="0", PAIRS="0")
     for worker, queue, expected in ((137, 3, 137), (0, 3, 3), (0, 0, 0)):
         result = subprocess.run(["bash", "scripts/run.sh"], cwd=repo, capture_output=True, text=True, timeout=30,
                                 env={**env, "TEST_WORKER": str(worker), "TEST_QUEUE": str(queue)})

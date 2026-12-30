@@ -279,7 +279,9 @@ show_log() {
 
 # One worker per GPU: a lock on a node-local file for each GPU, taken before the GPU test. run.sh holds it while it may
 # start a worker there; the worker inherits it and holds it for its life, also when it replaces its own process.
-LOCK_DIR=${SDRL_LOCK_ROOT:-/tmp}/sdrl-$(id -u)-$(printf %s "$WORK" | cksum | cut -d' ' -f1)
+LOCK_ROOT=/tmp                 # fixed: two starts must look in the same place; only the tests use another folder
+if [ "${SDRL_ALLOW_ANY_WORK:-}" = 1 ] && [ -n "${SDRL_LOCK_ROOT:-}" ]; then LOCK_ROOT=$SDRL_LOCK_ROOT; fi
+LOCK_DIR=$LOCK_ROOT/sdrl-$(id -u)-$(printf %s "$WORK" | cksum | cut -d' ' -f1)
 LOCK_WAIT=${SDRL_LOCK_WAIT:-2400}   # seconds until another run.sh must have started its worker (it tests the GPU first)
 declare -A LOCKS=()   # GPU id -> lock descriptor held by this script
 lock_gpu() {   # <gpu>: false when another run.sh or worker of this node has it

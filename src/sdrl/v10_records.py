@@ -17,7 +17,7 @@ records":
   student_metrics.csv   one row per registered run: values, "pending", or "left out" with the reason (never 0)
   costs.csv             per stage: registered estimate, finished tasks, measured hours, remaining hours as planned and
                         as measured speeds give them (manuscript table 8)
-  tab-*.tex, fig-track.csv, fig-track.tex   manuscript tables 3, 4, 7 and 8 and figure 2
+  tab-*.txt, fig-track.csv, fig-track.txt   manuscript tables 3, 4, 7 and 8 and figure 2
 A part whose inputs are not there yet prints "not finished yet"; an error in one part never stops the others.
 """
 from __future__ import annotations
@@ -714,7 +714,7 @@ def tables(ctx, base, settings, students, costs):
         gone = "left out" if d is not None and src not in d["sources"] else PENDING
         rows.append([src] + ([pct(v["verified"]), num(v["solved"]), num(v["with_min_distinct"]),
                               num(float(v["distinct_per_problem"]), 2)] if v else [gone] * 4))
-    (base / "tab-pool.tex").write_text(tabular("lrrrr", ["Set", r"Verified (\%)", "Solved", "Two distinct", "Distinct per problem"], rows))
+    (base / "tab-pool.txt").write_text(tabular("lrrrr", ["Set", r"Verified (\%)", "Solved", "Two distinct", "Distinct per problem"], rows))
     name = vcfg(cfg)["study"]["name"]
     rows = []
     for cond, n in vcfg(cfg)["conditions"].items():
@@ -727,18 +727,18 @@ def tables(ctx, base, settings, students, costs):
         first = next((r for r in mine if r.get("sft_updates")), {})
         rows.append([cond, f"{len(done)}/{n}", avg("sft_pass@1"), avg("grpo_pass@1"), avg("grpo_pass@16"),
                      num(first.get("sft_updates")), num(first.get("sft_target_tokens"))])
-    (base / "tab-main.tex").write_text(tabular("lrrrrrr", ["Condition", "Seeds", "pass@1 before RL", "pass@1 after 600",
+    (base / "tab-main.txt").write_text(tabular("lrrrrrr", ["Condition", "Seeds", "pass@1 before RL", "pass@1 after 600",
                                                           "pass@16 after 600", "SFT updates", "SFT tokens"], rows))
     rows = [[r["setting"], pct(r["accuracy"]), num(r["solved"]),
              "--" if r["approaches"] is None else num(float(r["approaches"]), 2),
              "--" if r["equation_sets"] is None else num(float(r["equation_sets"]), 2),
              "--" if r["only_d"] is None else num(r["only_d"]),
              r["state"].split(":")[0]] for r in settings or []] or [[PENDING] * 7]
-    (base / "tab-pilot-grid.tex").write_text(tabular("lrrrrrl", ["Setting", r"Accuracy (\%)", "Solved", "Groups",
+    (base / "tab-pilot-grid.txt").write_text(tabular("lrrrrrl", ["Setting", r"Accuracy (\%)", "Solved", "Groups",
                                                                 "Equation sets", "Only D", "State"], rows))
     rows = [[r["title"], num(r["registered_estimate"]), num(r["measured"]) + (
         "" if r["measured"] is None or not r["remaining_planned"] else " so far")] for r in costs]
-    (base / "tab-cost.tex").write_text(tabular("lrr", ["Stage", "Estimate", "Measured"], rows))
+    (base / "tab-cost.txt").write_text(tabular("lrr", ["Stage", "Estimate", "Measured"], rows))
 
 
 def track_rows(ctx, records):
@@ -852,7 +852,7 @@ def records(ctx, values, result, base):
         write_csv(base / "fig-track.csv", track, ["study", "condition", "series", "update", "runs", "mean", "min", "max"])
         drawn = part("figure", figure, ctx, track)
         if drawn:
-            (base / "fig-track.tex").write_text(drawn)
+            (base / "fig-track.txt").write_text(drawn)
         out["track"] = len(track)
         if not isinstance(out["figure"], dict):
             out["figure"] = bool(drawn)

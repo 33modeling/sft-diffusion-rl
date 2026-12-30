@@ -68,7 +68,7 @@ def execute(ctx, t):
     if fault == "segv" or fault == "segv1" and first:     # a crash inside a library: no Python error
         import resource
         import signal
-        resource.setrlimit(resource.RLIMIT_CORE, (1, 1))         # no core dump
+        resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))  # no core dump
         os.kill(os.getpid(), signal.SIGSEGV)
     if fault == "slow":
         for _ in range(40):
@@ -113,7 +113,7 @@ class Node:
         env = {**base, "PATH": f"{self.tmp}:{os.environ['PATH']}", "GROUP_VOLUME": str(self.tmp), "SDRL_PYTHON": str(self.py),
                "SDRL_USER": "test", "SDRL_WORK": str(self.work), "PYTHONPATH": str(ROOT / "tests/fake_gpu"),
                "FAKE_GPU": ",".join(f"{i}:{k}" for i, k in enumerate(kinds)), "FAKE_GPU_DIR": str(self.tmp),
-               "SDRL_LOCK_ROOT": str(self.tmp), "GPU_CHECK_SECONDS": "2", "GPU_CHECK_AGAIN": "0", "SDRL_SAVE_SECONDS": "0", "TEST_TASKS": tasks, **env}
+               "SDRL_LOCK_ROOT": str(self.tmp), "SDRL_ALLOW_ANY_WORK": "1", "GPU_CHECK_SECONDS": "2", "GPU_CHECK_AGAIN": "0", "SDRL_SAVE_SECONDS": "0", "TEST_TASKS": tasks, **env}
         self.log = self.tmp / f"run{len(self.children)}.log"
         with open(self.log, "w") as log:
             p = subprocess.Popen(["bash", "scripts/run.sh"], cwd=self.repo, env=env, stdout=log, stderr=subprocess.STDOUT,

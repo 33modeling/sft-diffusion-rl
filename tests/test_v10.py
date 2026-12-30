@@ -833,9 +833,9 @@ def test_records_files_and_denominators(adds):
     assert cost["pilot"]["measured"] == 0.5 and cost["total"]["remaining_planned"] == 0
     assert rec["costs"]["speed"]["sampling, AR mode"]["tasks"] == 1
     for name in ("tab-pool", "tab-main", "tab-pilot-grid", "tab-cost", "fig-track"):
-        assert "\\begin{t" in (base / f"{name}.tex").read_text()
-    assert "pending" not in (base / "tab-pool.tex").read_text()
-    assert (base / "tab-main.tex").read_text().count("pending") == 8         # pass@16 only: the tiny evaluation has fewer samples
+        assert "\\begin{t" in (base / f"{name}.txt").read_text()
+    assert "pending" not in (base / "tab-pool.txt").read_text()
+    assert (base / "tab-main.txt").read_text().count("pending") == 8         # pass@16 only: the tiny evaluation has fewer samples
     text = A.report_text(result)
     part = text[text.index("records (files in"):]
     for words in ("two different samplers", "H1 problems without a verified A1 sample", "eligible problems", "HI and LO on",
@@ -857,7 +857,7 @@ def test_records_after_a_failed_gate_name_what_was_left_out(same):
     gone = [r for r in st if r["state"] == "left out"]
     assert {r["condition"] for r in gone} == {"AD", "HI", "LO", "DD"} and all("gate not passed" in r["reason"] for r in gone)
     assert all(r["grpo_pass@1"] == "" for r in gone)                          # a run left out is no zero
-    assert "left out" in (base / "tab-main.tex").read_text() and "left out" in (base / "tab-pool.tex").read_text()
+    assert "left out" in (base / "tab-main.txt").read_text() and "left out" in (base / "tab-pool.txt").read_text()
     assert rec["differences"]["v10-primary"]["AD - AA"]["status"].startswith("left out")
     assert "hi_lo" not in rec["selection"] and rec["unsolved"] is None
     assert rec["reading"] == ["gate not passed: H3 and H4 are not tested; no claim about students trained on diffusion "

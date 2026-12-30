@@ -237,8 +237,8 @@ a human before the run. Not yet run on the H100.
 `run.sh report` also writes `runs/analysis/v10/` (src/sdrl/v10_records.py, stored outputs only): `pilot.csv`,
 `pilot_settings.csv`, `gate.json`, `solutions.jsonl.gz` and `pairs.jsonl.gz` (solution ids, pair judgments, group ids),
 `selection.csv`, `student_metrics.csv` (a run the gate left out is `left out` with the reason, never 0), `costs.csv`
-(estimate, measured, remaining at measured speeds), and the manuscript tables and tracking figure as `tab-*.tex` and
-`fig-track.csv/.tex`. The two pilot halves were drawn at random from the 200 problems, not per level as the
+(estimate, measured, remaining at measured speeds), and the manuscript tables and tracking figure as `tab-*.txt` and
+`fig-track.csv/.txt`. The two pilot halves were drawn at random from the 200 problems, not per level as the
 registration says (choosing half 20, 26, 22, 15, 17 problems for levels 1 to 5); the report prints H1 and H2 per level.
 
 ## sft-diffusion-v0.8: number of distinct solutions per problem, coverage at N (registered 2026-12-17)
