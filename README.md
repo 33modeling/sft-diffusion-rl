@@ -209,6 +209,13 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v1.2: TailSFT on the same data and seeds (registered 2026-12-31)
+
+docs/DESIGN-v1.2-tailsft-2026-12-31.md (Korean), configs/v12.json, configs/prereg-v12.json, src/sdrl/v12.py. Same commands; ids
+`v12/...`, listed last. TailSFT (arXiv 2608.25756) leaves out of the SFT loss the examples learned best so far. T_A: on the data of
+C'; R_A: the same number left out at random; T_D: on the data of B. H22: T_A > C'; H23: B > T_A (pass@1 after GRPO, 8 seeds). No new
+generation. Planned cost about 96 GPU-hours (estimate). Not yet run on the H100.
+
 ## sft-diffusion-v1.1: AR mode at equal GPU time, other test sets (registered 2026-12-29)
 
 docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md (Korean), configs/v11.json, configs/prereg-v11.json, src/sdrl/v11.py. Same
@@ -281,7 +288,8 @@ About 136 GPU-h (estimate). The manuscript calls the conditions B+, B-, M_D, M_A
                 analysis.py, stats.py, cli.py, planned.py (Planned Diffusion follow-up), v03.py (v0.3 additions),
                 v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines),
                 v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement), v08.py (v0.8 solution paths),
-                v10.py (v1.0 same weights, two decoding modes), nemotron.py (wrapper around the v1.0 generator)
+                v10.py (v1.0 same weights, two decoding modes), nemotron.py (wrapper around the v1.0 generator),
+                v11.py (v1.1 equal GPU time, other test sets), v12.py (v1.2 TailSFT)
     configs/    main.json, v05.json, v06.json, v07.json, v08.json and v10.json (v0.5 to v1.0 settings, read after main.json), h100.json (pins), smoke.json (tiny
                 settings for the tests), prereg.json
     scripts/run.sh   the three commands

@@ -271,6 +271,11 @@ def analyze(ctx):
         out["v11"] = v11.analysis(ctx, values)
     except Exception as e:
         out["v11"] = {"error": f"{type(e).__name__}: {e}"[:300]}
+    try:   # sft-diffusion-v1.2 (registered 2026-12-31): its own section; an error here never breaks the report
+        from . import v12
+        out["v12"] = v12.analysis(ctx, values)
+    except Exception as e:
+        out["v12"] = {"error": f"{type(e).__name__}: {e}"[:300]}
     try:   # sft-diffusion-v0.5 (registered 2026-12-16): its own section; an error here never breaks the report
         out["v05"] = v05.analysis(ctx, values, alpha)
         if out["v05"] is not None:
@@ -478,6 +483,9 @@ def intermediate(ctx):
     from . import v11
     for st, cond, seed, rid in v10.rl_runs(cfg, ctx) + v11.rl_runs(cfg, ctx):   # sft-diffusion-v1.0 and v1.1: up to 600 updates
         out.append(run_record(ctx, st, cond, seed, rid, int(v10.vcfg(cfg)["updates"]), v10.steps(cfg), True))
+    from . import v12
+    for st, cond, seed, rid in v12.rl_runs(cfg, ctx):   # sft-diffusion-v1.2: TailSFT
+        out.append(run_record(ctx, st, cond, seed, rid, int(cfg["grpo"]["updates"]), track_steps(cfg), True))
     return out
 
 
@@ -825,6 +833,12 @@ def report_text(result):
         lines += [v11.TITLE, f"  analysis error: {r11['error']}"]
     elif "v11" in result:
         lines += v11.text(r11)
+    from . import v12
+    r12 = result.get("v12")
+    if r12 and r12.get("error"):
+        lines += [v12.TITLE, f"  analysis error: {r12['error']}"]
+    elif "v12" in result:
+        lines += v12.text(r12)
     if "v10_records" in result:
         from . import v10_records
         rec = result["v10_records"]

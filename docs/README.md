@@ -16,6 +16,7 @@
 | v0.8 | [docs/DESIGN-v0.8-solution-paths-2026-12-17.md](DESIGN-v0.8-solution-paths-2026-12-17.md) |
 | v1.0 | [docs/DESIGN-v1.0-same-weights-decoding-2026-12-22.md](DESIGN-v1.0-same-weights-decoding-2026-12-22.md) |
 | v1.1 | [docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md](DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md) |
+| v1.2 | [docs/DESIGN-v1.2-tailsft-2026-12-31.md](DESIGN-v1.2-tailsft-2026-12-31.md) |
 | Planned Diffusion 계획 | [docs/PLAN-planned-diffusion.md](PLAN-planned-diffusion.md) |
 | 노드 복구 점검 (2026-12-29) | [docs/RECOVERY-CHECK-2026-12-29.md](RECOVERY-CHECK-2026-12-29.md) |
 | 코드 구조 | [docs/code-atlas.md](code-atlas.md) |

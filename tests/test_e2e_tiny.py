@@ -218,7 +218,9 @@ def test_intermediate_records_exported(finished):
     assert len(v06) == 4 * 2
     v08 = [r for r in recs if r["study"] == "primary-paths"]   # v0.8 (test_v08_solution_paths)
     assert len(v08) == 2 * 2
-    assert len(recs) == len(main) + len(long) + len(path_) + len(v05) + len(v06) + len(v08)
+    v12 = [r for r in recs if r["study"] == "primary-tailsft"]   # v1.2 (test_v12_tailsft)
+    assert len(v12) == 3 * 2
+    assert len(recs) == len(main) + len(long) + len(path_) + len(v05) + len(v06) + len(v08) + len(v12)
     for r in recs:
         n = 5 if r["study"] == "primary-long" else updates
         assert r["grpo"] == "complete" and r["updates"] == n
@@ -231,7 +233,7 @@ def test_intermediate_records_exported(finished):
     rows = read_jsonl(path.with_name("intermediate.jsonl"))
     assert {r["series"] for r in rows} == {TRAIN_SERIES, HELDOUT_SERIES}
     assert all(r["status"] == "measured" for r in rows)
-    assert len(rows) == (len(main) + len(path_) + len(v05) + len(v06) + len(v08)) * (updates + 3) + len(long) * (5 + 5)
+    assert len(rows) == (len(main) + len(path_) + len(v05) + len(v06) + len(v08) + len(v12)) * (updates + 3) + len(long) * (5 + 5)
     held = [r for r in rows if r["series"] == HELDOUT_SERIES]
     assert all("pass@1" in r and "reward_mean" not in r for r in held)
 
@@ -544,6 +546,36 @@ def test_v08_solution_paths(finished):
     assert cov["means"]["primary"]["sft"]["B"]["seeds"] == 2
     text = report_text(result)
     for part in ("sft-diffusion-v0.8", "H20 pass@1 GRPO B-P1", "H21 pass@1 GRPO P2-P1", "coverage at N", "gain B - P1"):
+        assert part in text, part
+
+
+def test_v12_tailsft(finished):
+    """sft-diffusion-v1.2 (src/sdrl/v12.py): the plan of the primary C' or B run plus the rule, then RL, tracking, report."""
+    from sdrl.analysis import intermediate, report_text, write_analysis
+    from sdrl.grid import grpo_id
+    from sdrl.util import read_json
+    from sdrl.v12 import study
+    ctx, tasks, *_ = finished
+    st, C = study(ctx.cfg), ctx.cfg["v12"]
+    for seed in st["seeds"]:
+        for cond, c in C["conditions"].items():
+            rid = "v12/" + grpo_id(st, cond, seed)
+            assert ctx.complete(rid)["train_rewards"] and ctx.complete(rid + "/track")["snapshots"]
+            sid = rid.replace("grpo/", "sft/", 1)
+            mine = read_json(ctx.runs / "sdrl" / sid / "run" / "plan.json")
+            base = grpo_id({**st, "name": "primary"}, c["data"], seed).replace("grpo/", "sft/", 1)
+            other = read_json(ctx.runs / "sdrl" / base / "run" / "plan.json")
+            assert mine["drop"]["rule"] == c["rule"] and mine["condition"] == cond
+            for key in ("steps", "seed", "adapter_seed", "lr", "micro_batch", "matched"):
+                assert mine[key] == other[key], key
+            assert mine["data"]["sha256"] == other["data"]["sha256"]
+    _, result = write_analysis(ctx)
+    r = result["v12"]
+    assert "error" not in r, r
+    assert r["tests"]["H22"]["n"] == r["tests"]["H23"]["n"] == 2 and r["sft_data"]["T_A"]["runs"] == 2
+    assert sum(x["study"] == "primary-tailsft" for x in intermediate(ctx)) == 6
+    text = report_text(result)
+    for part in ("sft-diffusion-v1.2", "H22 pass@1 GRPO T_A-C'", "H23 pass@1 GRPO B-T_A", "left out by source"):
         assert part in text, part
 
 

@@ -500,7 +500,7 @@ def test_a_node_on_another_version_of_the_queue_is_busy(queue):
     other.acquire(grid.task("gen/renamed", "generate", "generate"))
     text = status.compact(grid.status(ctx, leases))
     assert "other code version: 1 running task(s) are not in the queue of this checkout (gen/renamed)" in text
-    assert "1 working" in text and "idle" not in text and "no node is working" not in text
+    assert "1 working" in text and "0 idle" in text and " 1 idle" not in text and "no node is working" not in text
     assert "gen/renamed" in grid.format_status(grid.status(ctx, leases), full=True)
     other.beat_worker("stopped")
 

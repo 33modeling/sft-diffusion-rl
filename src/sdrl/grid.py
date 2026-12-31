@@ -62,7 +62,9 @@ CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planne
                     "P1": "dream-one", "P2": "dream-two",
                     # sft-diffusion-v1.0 (v10.py): two AR-mode solutions plus two of another source, or four
                     "AA": "v10-aa", "AD": "v10-ad", "HI": "v10-hi", "LO": "v10-lo", "AX": "v10-ax", "AP": "v10-ap",
-                    "DD": "v10-dd", "HA": "v11-ha"}      # HA: sft-diffusion-v1.1 (v11.py)
+                    "DD": "v10-dd", "HA": "v11-ha",      # HA: sft-diffusion-v1.1 (v11.py)
+                    # sft-diffusion-v1.2 (v12.py): TailSFT / random left-out on the data of C' and B
+                    "T_A": "ar-div", "R_A": "ar-div", "T_D": "diffusion"}
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -100,6 +102,9 @@ def load_config(path=None, overrides=None):
     added = default.with_name("v11.json")     # sft-diffusion-v1.1: its section only
     if added.exists():
         cfg = deep_update(cfg, {"v11": read_json(added)["v11"]})
+    added = default.with_name("v12.json")     # sft-diffusion-v1.2: its section only
+    if added.exists():
+        cfg = deep_update(cfg, {"v12": read_json(added)["v12"]})
     for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
         if part and Path(part).resolve() != default.resolve():
             cfg = deep_update(cfg, read_json(part))
@@ -112,7 +117,7 @@ def task(id, block, kind, deps=(), hours=0., gpus=1, **params):
 
 
 # The config sections a result of each kind is made from (the parameters of the task itself always count). A task of a
-# later version (v03 .. v11, planned) reads its own section too.
+# later version (v03 .. v12, planned) reads its own section too.
 SECTIONS = {"gen_sft": ("generator_sft", "generators"), "pilot_gen": ("generators", "pilot"), "judge": ("judge",),
             "generate": ("generators", "generation"), "select": ("generation", "selection"), "sft": ("student_sft",),
             "grpo": ("grpo",), "eval": ("eval",), "track": ("track", "eval"), "judge2": ("judge",)}
@@ -677,6 +682,13 @@ def build_queue(ctx):
         out += v11_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v11/queue-error", "v11-pilot", "v11_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v1.2 (docs/DESIGN-v1.2-tailsft-2026-12-31.md, src/sdrl/v12.py): last. Same rule.
+    try:
+        from .v12 import v12_tasks
+        out += v12_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v12/queue-error", "v12-students", "v12_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -1522,6 +1534,11 @@ def v11_executors():
     return EXECUTORS
 
 
+def v12_executors():
+    from .v12 import EXECUTORS
+    return EXECUTORS
+
+
 def v07_executors():
     from .v07 import EXECUTORS
     return EXECUTORS
@@ -1575,7 +1592,7 @@ def _execute(ctx, t):
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
            "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
            **v06_executors(), **v07_executors(), **v08_executors(), **v10_executors(),
-           **v11_executors()}[t["kind"]]
+           **v11_executors(), **v12_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -2140,6 +2157,9 @@ def build_sft_plan(ctx, t, out, rt):
 def run_sft(ctx, t, out):
     from .train import SFTRun
     p = t["params"]
+    if p.get("drop"):          # sft-diffusion-v1.2 only
+        from .v12 import run_sft as run_drop
+        return run_drop(ctx, t, out)
     rt = student_runtime(ctx, p["student"], p["task"], p["seed"])
     plan, rows = build_sft_plan(ctx, t, out, rt)
     result = SFTRun(rt, plan, out / "run", report=ctx.report, guard=ctx.check_lease).run()

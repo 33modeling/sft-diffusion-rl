@@ -1,0 +1,16 @@
+{
+ "v12": {
+  "note": "sft-diffusion-v1.2 (registered 2026-12-31 before any v1.2 run; docs/DESIGN-v1.2-tailsft-2026-12-31.md, configs/prereg-v12.json, src/sdrl/v12.py). Read by grid.load_config after configs/v11.json. TailSFT (arXiv 2608.25756) on the data of the primary study's conditions C' and B. Changes no other task.",
+  "enabled": true,
+  "alpha": 0.05,
+  "main_study": "primary",
+  "study": "primary-tailsft",
+  "selection_batch": 16,
+  "fraction": 0.5,
+  "conditions": {
+   "T_A": {"data": "Cp", "rule": "tail"},
+   "R_A": {"data": "Cp", "rule": "random"},
+   "T_D": {"data": "B", "rule": "tail"}
+  }
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "registered": "2026-12-31, sft-diffusion-v1.2; before any v1.2 task ran. No result of the primary study was read for this design",
+ "design": "docs/DESIGN-v1.2-tailsft-2026-12-31.md",
+ "code": "src/sdrl/v12.py, settings in configs/v12.json",
+ "scope": "H22 and H23 belong to v1.2. Every earlier hypothesis, condition, test and task is unchanged; v1.2 reads the primary study's selection and its C' and B evaluations, never writes them",
+ "alpha": 0.05,
+ "seeds": "the eight seeds of the primary study",
+ "conditions": {
+  "T_A": "data of C' (AR'), TailSFT",
+  "R_A": "data of C', the same number of examples left out at random",
+  "T_D": "data of B (diffusion), TailSFT"
+ },
+ "rule": "selection batches of 16 consecutive examples of an update; left out: the smallest l_t - l_0 (mean target loss now minus that of the untrained model); share 0 at the first update, 0.5 at the last, linear; loss = mean over the target tokens of the kept examples",
+ "hypotheses": {
+  "H22": {
+   "comparison": "T_A > C', pass@1 on MATH-500 after GRPO",
+   "test": "one-sided paired t over 8 seeds"
+  },
+  "H23": {
+   "comparison": "B > T_A, pass@1 on MATH-500 after GRPO",
+   "test": "one-sided paired t over 8 seeds"
+  }
+ },
+ "family": "Holm over {H22, H23}",
+ "recorded_without_decision": [
+  "T_A against R_A",
+  "T_D against B",
+  "R_A against C'",
+  "pass@1, pass@16, approaches and equation sets before RL; AUC and approaches after RL",
+  "the examples left out at every update, their source and margin"
+ ],
+ "planned_gpu_hours": "about 96 (estimate)",
+ "literature": [
+  "2608.25756"
+ ],
+ "files_sha256": {
+  "configs/v12.json": "bf7977f1faf184dab43cbbe4f0a5fa74f908ea4a9b2beac12aa49b396b62b913",
+  "src/sdrl/v12.py": "7c58da9a3d26b1871aa1129545e9df97c525af3e755ef1788d136dacdf921e7e",
+  "docs/DESIGN-v1.2-tailsft-2026-12-31.md": "6f41b79b5620be95aa9b985c582f3d5d084ac7687331487dd7b38929bd62d2dd"
+ }
+}

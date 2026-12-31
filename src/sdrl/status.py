@@ -70,7 +70,9 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           ("v10-students", "v1.0 students", "tasks"), ("v10-record", "v1.0 unsolved", "tasks"),
           # sft-diffusion-v1.1 (docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md), last
           ("v11-pilot", "v1.1 equal time", "tasks"), ("v11-generate", "v1.1 generation", "tasks"),
-          ("v11-students", "v1.1 students", "tasks"), ("v11-tests", "v1.1 other test sets", "tasks"))
+          ("v11-students", "v1.1 students", "tasks"), ("v11-tests", "v1.1 other test sets", "tasks"),
+          # sft-diffusion-v1.2 (docs/DESIGN-v1.2-tailsft-2026-12-31.md), last
+          ("v12-students", "v1.2 TailSFT", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s
@@ -1370,7 +1372,8 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "v11-pilot": "v1.1 AR samples for the GPU time of the diffusion mode, pilot problems",
               "v11-generate": "v1.1 the same over the training problems, group and select condition HA",
               "v11-students": "v1.1 students of condition HA: SFT, GRPO to 600 updates",
-              "v11-tests": "v1.1 final students on AMC 2023, AIME 2024, AIME 2025"}
+              "v11-tests": "v1.1 final students on AMC 2023, AIME 2024, AIME 2025",
+              "v12-students": "v1.2 TailSFT on the data of C' and B, random left-out control: SFT, GRPO"}
 
 
 def _study(block):
@@ -1378,6 +1381,7 @@ def _study(block):
         "v0.5" if block.startswith("v05") else "v0.6" if block.startswith("v06") else \
         "v0.7" if block.startswith("v07") else "v0.8" if block.startswith("v08") else \
         "v1.0" if block.startswith("v10") else "v1.1" if block.startswith("v11") else \
+        "v1.2" if block.startswith("v12") else \
         "planned diffusion" if block.startswith("pd-") else "main study"
 
 
@@ -1419,7 +1423,7 @@ def speed_lines(model, running, width):
 
 
 
-EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|v10|v11|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|v10|v11|v12|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
 STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
 
 
@@ -1610,10 +1614,7 @@ def compact(model, *, root=None, width=None):
     exps, prep = experiments(recs)
     groups = {}
     for x in exps:
-        name = ("v0.3 " if x["study"] == "v0.3" else "v0.4 " if x["study"] == "v0.4" else
-                "v0.5 " if x["study"] == "v0.5" else "v0.6 " if x["study"] == "v0.6" else
-                "v0.8 " if x["study"] == "v0.8" else "v1.0 " if x["study"] == "v1.0" else
-                "PD " if x["study"] == "planned diffusion" else "") + \
+        name = {"main study": "", "planned diffusion": "PD "}.get(x["study"], x["study"] + " ") + \
             f"{x['model']} {x['task']}"
         groups.setdefault((x["study"] != "main study", x["study"], name), []).append(x)
     rows = []
