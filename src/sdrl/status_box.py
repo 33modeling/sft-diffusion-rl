@@ -248,12 +248,90 @@ def node_cells(holding, idle=(), width=None, color=False):
         out.append(f"   +{len(nodes) - NODES_MAX} more nodes (status --full)")
     return out
 
+# ---- ANSWER lines (user 12-31 '진행률, 노드 몇개 할당, 언제 끝날지 … agent가 이해할 수 있게'): what an agent repeats when a
+# person asks, however loosely, how far the run is. Same words in every repo; each line starts with '┃ ANSWER <key>'.
+DAY = 86400
+PLAN_NODES = (1, 2, 4, 8)
+
+
+def pace(finished, work_left, now, window=DAY):
+    """Seconds until `work_left` is done at the speed of the last 24 h, node stops included. finished: (end time, work)
+    of finished tasks, in the unit of work_left. dict(work, hours, seconds), or None when nothing finished in it."""
+    ends = [(t, w) for t, w in finished if t and w and t <= now]
+    work = sum(w for t, w in ends if t > now - window)
+    if not work or work_left is None:
+        return None
+    span = min(window, max(3600., now - min(t for t, _ in ends)))   # a run younger than a day: since its first result
+    return dict(work=work, hours=span / 3600, seconds=work_left * span / work)
+
+
+def far(s):
+    """'25 m', '7 h', '3.5 days'."""
+    return f"{max(1, round(s / 60))} m" if s < 3600 else f"{math.ceil(s / 3600 - 1e-9)} h" if s < 2 * DAY else f"{s / DAY:.1f} days"
+
+
+def answer_lines(c, now, *, work_done=None, work_left=None, hours=None, lo=None, hi=None, least=None, working=(), idle=(),
+                 silent=(), gpus=0, recent=None, plans=(), gpus_per_node=4, note='', start='', color=False):
+    """c: counts(). work_done/work_left: the same work unit; hours: GPU-hours left. lo/hi: seconds with the nodes on now;
+    least: seconds of the measured part only (when some tasks have no measured time). recent: pace().
+    plans: (number of nodes, seconds or None) - the later end if that many nodes stay on."""
+    out = []
+    pct = lambda a, b: f"{min(99, int(100 * a / b)) if a < b else 100}%"   # noqa: E731 - 100% only when all is done
+    line = f"progress {num(c['done'])} of {num(c['total'])} experiments done"
+    if c['total']:
+        line += f" ({pct(c['done'], c['total'])})"
+    if c['left'] and work_done is not None and work_left:
+        line += f" · {pct(work_done, work_done + work_left)} of the GPU work"
+    if c['left'] and hours:
+        line += f" · about {num(max(1, round(hours)))} GPU-hours left"
+    out.append(line + (f" · FAILED {num(c['failed'])}" if c['failed'] else ''))
+    w, q = set(filter(None, working)), set(filter(None, silent))
+    i = set(filter(None, idle)) - w - q
+    on = w | i
+    if on:
+        line = f"nodes {len(on)} allocated ({names(on)}) · {len(w)} working, {len(i)} idle · {num(gpus)} GPUs"
+    else:
+        line = "nodes 0 allocated (no node is on)"
+    out.append(line + (f" · {len(q - w)} silent, not counted ({names(q - w)})" if q - w else ''))
+    if c['total'] and not c['left'] and not work_left:
+        out.append("finish all done")
+        return [f"{paint('┃', 'bold', color)} ANSWER {x}" for x in out]
+    stay = f"if {'this node stays' if len(on) == 1 else f'these {len(on)} nodes stay'} on"
+    if not on:
+        out.append(f"finish unknown: no node is on · start: {start}")
+    elif lo is not None and hi is not None and not math.isinf(hi):
+        out.append(f"finish {when(lo, hi, now)} KST (in {far(lo)}" + (f" to {far(hi)}" if far(lo) != far(hi) else '') + f") {stay}")
+    elif least is not None and not math.isinf(least):
+        out.append(f"finish not before {kst(now + least)} KST (in {far(least)}) {stay}")
+    else:
+        out.append("finish unknown: " + (note or "no measured run yet"))
+    if note and (lo is not None or least is not None) and on:
+        out[-1] += f" · {note}"
+    if recent:
+        out.append(f"recent speed of the last {recent['hours']:.0f} h, node stops included: finish {kst(now + recent['seconds'])} "
+                   f"KST (in {far(recent['seconds'])})")
+    else:
+        out.append("recent speed unknown: no task finished in the last 24 h")
+    known = [(n, s) for n, s in plans if s is not None and not math.isinf(s)]
+    if known:
+        out.append(f"if the number of {gpus_per_node}-GPU nodes were: " + ' · '.join(
+            f"{n} -> {kst(now + s)} ({far(s)})" for n, s in known) + (" · unmeasured tasks not included" if least is not None and lo is None else ''))
+    return [f"{paint('┃', 'bold', color)} ANSWER {x}" for x in out]
+
+
+def answer_or_reason(build, *args, **kw):
+    """build(...) or one line that says why not: the forecast is an aid, the screen and the workers never fail on it."""
+    try:
+        return build(*args, **kw)
+    except Exception as exc:  # noqa: BLE001
+        return [f"┃ ANSWER forecast not available ({type(exc).__name__}: {clip(exc, 80)}) · read the counts below"]
+
 
 def screen(repo, code, now, rows, box, lo=None, hi=None, gpus=None, start='', report='', last_done=None,
            color=False, path=None, unknown_why='no measured run yet', details=(), attention=(), problems=(),
-           working=(), idle=(), silent=(), holding=(), unit=None, notes=()):
+           working=(), idle=(), silent=(), holding=(), unit=None, notes=(), answer=()):
     """The whole screen (unit: what one count is, printed under the title; notes: lines under it), key numbers at the bottom: title, details (--full only), needs attention, nodes line,
-    stage table, summary box (the last 2 lines)."""
+    stage table, answer_lines() for the agent, summary box (the last 2 lines)."""
     problems = list(problems) + [f"summary does not add up: {p}" for p in check_table(rows, box)]
     head = [paint(title(repo, code, now), 'bold', color)] + ([paint(path, 'dim', color)] if path else [])
     if unit:
@@ -261,13 +339,13 @@ def screen(repo, code, now, rows, box, lo=None, hi=None, gpus=None, start='', re
     head += [paint(n, 'warn', color) for n in notes]   # e.g. shared preparation not finished yet
     shown = table_rows(rows)
     cells = [] if details else node_cells(holding, set(idle) - set(silent), color=color)   # --full lists every node
-    fixed = len(head) + 4 + 1 + 2 + len(shown) + 2   # head, 4 blank lines, nodes line, table head/total, rows, box
+    fixed = len(head) + 4 + 1 + 2 + len(shown) + 2 + len(answer)   # head, 4 blank lines, nodes line, table head/total, rows, box
     att = attention_lines(attention, problems, min(ATTENTION_MAX, SCREEN_LINES - fixed - 2 - len(problems)), color)
     out = head + list(details)
     if att:
         out += [''] + att
     out += ['', nodes_line(working, idle, silent, color)] + cells + ['']
     out += table_lines(shown, dict(box, lo=lo, hi=hi), now, color)
-    out += [''] + box_lines(box, now, lo, hi, len(set(filter(None, working))), gpus, start, report, last_done, color,
+    out += [''] + list(answer) + box_lines(box, now, lo, hi, len(set(filter(None, working))), gpus, start, report, last_done, color,
                             unknown_why)
     return out

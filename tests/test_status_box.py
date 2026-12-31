@@ -99,7 +99,8 @@ def test_box_on_real_queue_screen(tmp_path):
     assert "no node is working" in lines[-1]
     assert "this node" not in screen and " health" not in screen
     # --full: every detail section between the title and the same bottom block, box still the last two lines
-    full_lines = full.splitlines()
+    assert "┃ ANSWER nodes 0 allocated (no node is on)" in full.splitlines()   # right above the box, for the agent
+    full_lines = [x for x in full.splitlines() if not x.startswith("┃ ANSWER ")]
     assert "this node" in full and " health" in full and "results: bash scripts/run.sh report" in full
     assert full_lines[-2].startswith("┃ LEFT") and full_lines[0].startswith("sft-diffusion-rl status")
     assert full_lines.index(next(x for x in full_lines if x.startswith(" total "))) == len(full_lines) - 4

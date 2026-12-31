@@ -161,6 +161,13 @@ Layout of the default screen (drawn by the status code from invented records; ho
   `preparation (<stage>)` or `<student> <dataset> (<step>)`; steps are SFT, SFT eval, RL, RL eval, curve.
 - **experiments table**: one row per student and dataset (`PD `, `v0.4 `, `v0.3 `, `v0.5 `, `v0.7 `, `v0.8 `, `v1.0 ` prefixes for follow-ups; finished
   rows fold into `finished (N stages)`). `finish` stays `unknown` until finished tasks give a measured speed.
+- **`ANSWER` lines** (right above the box, short and full screen; also in `report` and `LIVE.md` where the repo has it): what
+  to repeat when a person asks how far the run is. `progress` (experiments, share of the GPU work, GPU-hours left),
+  `nodes` (allocated = working + idle; silent ones are not counted), `finish` (median to slowest-quarter measured task
+  time, if the nodes on now stay on), `recent speed` (work finished in the last 24 h, node stops included) and
+  `if the number of 4-GPU nodes were` (later end with 1, 2, 4, 8 nodes). `finish not before` = some tasks have no
+  measured time. Code: `answer_lines` and `pace` in `status_box.py` (the same file in all three repos), `forecast` in the
+  status file. Test: `test_forecast.py`.
 - **Box** (always the last two lines): `LEFT = total - DONE = RUNNING + FAILED + WAITING`. RUNNING = experiments with
   one of their own tasks on a GPU (WAITING while it only waits for a new worker); `+ N preparation tasks` = shared preparation on GPUs now,
   so `RUNNING 0 + 64 preparation tasks` early in the run is normal. FAILED = experiments with a STOPPED task. Second
@@ -448,7 +455,7 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 |---|---|---|
 | commands, `scripts/run.sh` | `cli.py` | `test_cli.py` |
 | queue, broken GPU, hangs, leases | `gpu_check.py` (same file in every cluster project: never edit it here alone), `grid.py` (`_run_queue`, `next_task`, `node_fault`, `Health`, `StallWatch`, `_after_restart`, `_rest`), `lease.py` (`gone`, `worker_ended`, `left_to_others`, `record_failure`), `storage.py`, `stopping.py`, `run.sh` (`good_gpus`, `live_workers`, `lock_gpu`, `worker_died`) | `test_gpu_node.py`, `test_past_holes.py`, `test_gpu_check.py`, `test_broken_gpu.py`, `test_fixes_2026*.py`, `test_queue_status.py` |
-| status screen | `status.py`, `status_box.py` | `test_status_box.py`, `test_status_compact.py` |
+| status screen | `status.py`, `status_box.py` | `test_status_box.py`, `test_status_compact.py`, `test_forecast.py` |
 | save and continue | `resume.py`, `train.py` | `test_resume.py` |
 | data, model downloads | `data.py`, `models.py` | `test_cli.py`, `test_local_models.py` |
 | analysis, manuscript values, short report | `analysis.py`, `paperdata.py`, `scripts/short_report.py` | `test_analysis.py`, `test_paperdata.py`, `test_short_report.py` |
