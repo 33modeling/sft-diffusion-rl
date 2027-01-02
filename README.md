@@ -209,6 +209,14 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v1.4: the same comparison on logic puzzles (registered 2027-01-02)
+
+docs/DESIGN-v1.4-logic-puzzles-2027-01-02.md (Korean), configs/v14.json, configs/prereg-v14.json, src/sdrl/v14.py, src/sdrl/knights.py.
+Same commands; ids `v14/...`, listed last, only after the v1.0 gate has passed. Knights-and-knaves puzzles with one solution each
+(1,536 training, 500 test; data/extra/knights.json), generator and settings of v1.0. A gate on 128 puzzles comes first; then AA, AD
+(16 seeds) and R (8 seeds), SFT and 600 GRPO updates. H27: AD > AA (pass@1 after GRPO); H28: on puzzles AR stream A1 never solves,
+diffusion solves more than a second AR stream. Planned cost about 424 GPU-hours (estimate). Not yet run on the H100.
+
 ## sft-diffusion-v1.3: controls for other explanations of the v1.0 result (registered 2027-01-02)
 
 docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md (Korean), configs/v13.json, configs/prereg-v13.json, src/sdrl/v13.py. Same
@@ -299,7 +307,7 @@ About 136 GPU-h (estimate). The manuscript calls the conditions B+, B-, M_D, M_A
                 v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement), v08.py (v0.8 solution paths),
                 v10.py (v1.0 same weights, two decoding modes), nemotron.py (wrapper around the v1.0 generator),
                 v11.py (v1.1 equal GPU time, other test sets), v12.py (v1.2 TailSFT),
-                v13.py (v1.3 controls of v1.0)
+                v13.py (v1.3 controls of v1.0), v14.py and knights.py (v1.4 logic puzzles)
     configs/    main.json, v05.json, v06.json, v07.json, v08.json and v10.json (v0.5 to v1.0 settings, read after main.json), h100.json (pins), smoke.json (tiny
                 settings for the tests), prereg.json
     scripts/run.sh   the three commands

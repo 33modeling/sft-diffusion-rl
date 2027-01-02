@@ -272,6 +272,7 @@ class Dataset:
         self.cfg = cfg
         self.near_dups = near_dups      # data/processed/near_duplicates.json (None: no near-duplicate list)
         self.items = {}
+        self.knights = None
         for rows in processed["train"].values():
             for r in rows:
                 self.items[r["id"]] = r
@@ -284,8 +285,20 @@ class Dataset:
         near = Path(path).with_name("near_duplicates.json")
         return cls(read_json(path), cfg=cfg, near_dups=read_json(near) if near.exists() else None)
 
+    def rows(self, part, name):
+        """Rows of a source. knights (sft-diffusion-v1.4) is a file of its own, read when first asked for: processed.json
+        and the checks of data/<task> stay as they are."""
+        if name == "knights" and name not in self.processed[part]:
+            if self.knights is None:
+                from . import knights
+                self.knights = knights.load()
+                self.items.update({r["id"]: r for r in self.knights["train"]})
+                self.items.update({f"eval:knights:{r['id']}": r for r in self.knights["test"]})
+            return self.knights["train" if part == "train" else "test"]
+        return self.processed[part][name]
+
     def eval_set(self, name, limit=None):
-        rows = self.processed["eval"][name]
+        rows = self.rows("eval", name)
         return rows[:limit] if limit else rows
 
     def eval_questions(self):
@@ -295,7 +308,7 @@ class Dataset:
         """Training pool of a task: (ids in a fixed order, record). The pool is drawn from the config alone, so the
         queue can count shards before the data task has run."""
         spec = self.cfg["tasks"][task]
-        rows = self.processed["train"][spec["source"]]
+        rows = self.rows("train", spec["source"])
         if spec.get("levels"):
             rows = [r for r in rows if r.get("level") in set(spec["levels"])]
         evals = self.eval_questions()
@@ -311,4 +324,6 @@ class Dataset:
                      "near_duplicate_list": self.near_dups is not None, "size": len(ids), "ids_sha256": sha256_json(ids)}
 
     def problem(self, pid):
+        if pid not in self.items and str(pid).startswith("knights:"):
+            self.rows("train", "knights")
         return self.items[pid]

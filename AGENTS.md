@@ -112,4 +112,4 @@ report: <-short.txt 전체 경로>
 | 필요한 것 | 문서 |
 |---|---|
 | 상태 화면의 모든 줄, 오류별 조치, 오래 지켜보기, 답변에 결과 숫자 적기 | `docs/OPERATOR.md` |
-| v0.3부터 v1.3까지의 설계 | `docs/README.md` |
+| v0.3부터 v1.4까지의 설계 | `docs/README.md` |

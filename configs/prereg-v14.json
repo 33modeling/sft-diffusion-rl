@@ -1,0 +1,37 @@
+{
+ "registered": "2027-01-02, sft-diffusion-v1.4; before any v1.4 task ran. No result of v1.0 was read for this design",
+ "design": "docs/DESIGN-v1.4-logic-puzzles-2027-01-02.md",
+ "code": "src/sdrl/v14.py and src/sdrl/knights.py, settings in configs/v14.json",
+ "scope": "H27 and H28 belong to v1.4. Every earlier hypothesis, condition, test and task is unchanged; v1.4 reads the pilot choice of v1.0 and its settings, never writes them",
+ "alpha": 0.05,
+ "data": "knights-and-knaves puzzles, 4 and 5 people, 1536 training and 500 test puzzles, one solution each, no renamed copies",
+ "gate": "on the first 128 training puzzles, two distinct verified solutions from each of A1, A2 and D on at least 25%; otherwise no student is trained",
+ "conditions": {
+  "AA": "two A1 + two A2 solutions, 16 seeds",
+  "AD": "two A1 + two diffusion solutions, 16 seeds",
+  "R": "reference repeated, 8 seeds"
+ },
+ "hypotheses": {
+  "H27": {
+   "comparison": "AD > AA, pass@1 on the 500 test puzzles after GRPO",
+   "test": "one-sided paired t over 16 seeds"
+  },
+  "H28": {
+   "comparison": "training puzzles without a verified A1 sample: solved by D and not A2 > solved by A2 and not D",
+   "test": "exact one-sided sign test; not supported when no puzzle is discordant"
+  }
+ },
+ "family": "Holm over {H27, H28}, decided when both are complete",
+ "recorded_without_decision": [
+  "AD - AA, AD - R, AA - R before and after RL",
+  "accuracy by number of people"
+ ],
+ "planned_gpu_hours": "about 424, 10 of them before the gate (estimate of the queue)",
+ "files_sha256": {
+  "configs/v14.json": "93b0e36a0b931b402b86e4c4ae866a487e33b9bc86d0d35ce3aa49c06fae206f",
+  "src/sdrl/v14.py": "d6e213607fd79b230a134db745c63ab9b7b1ace8b0a34bb86b2014893848eec9",
+  "src/sdrl/knights.py": "01cf5070e1debe60875e0f73cf8493c70bc694af58f856719ad9a3215cb9ff1e",
+  "data/extra/knights.json": "ab0e356c2c5b6caf7cdcf13177087552fd55b38be4fed2b02d7fd7c1fdfd6082",
+  "docs/DESIGN-v1.4-logic-puzzles-2027-01-02.md": "88d034b573155bc3a686fabc6f0171c277779f03a85436ebfee162e6dc71d19b"
+ }
+}

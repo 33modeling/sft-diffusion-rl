@@ -23,7 +23,7 @@ def ctx(tmp_path):
     cfg = load_config(f"{ROOT / 'configs' / 'main.json'},{ROOT / 'configs' / 'h100.json'}",
                       overrides={"paths": {"runs": str(tmp_path / "runs")}, "queue": {"min_free_gb": 0},
                                  "v07": {"enabled": False}, "v08": {"enabled": False},
-                                 "v10": {"enabled": False}, "v12": {"enabled": False}, "v13": {"enabled": False}})   # v0.7, v0.8, v1.0 are listed after v0.5 (tests/test_v07.py, test_v10.py)
+                                 "v10": {"enabled": False}, "v12": {"enabled": False}, "v13": {"enabled": False}, "v14": {"enabled": False}})   # v0.7, v0.8, v1.0 are listed after v0.5 (tests/test_v07.py, test_v10.py)
     return Context(cfg, root=ROOT)
 
 
@@ -36,7 +36,8 @@ def test_config_is_its_own_file_and_main_json_is_as_registered():
     assert sha256_file(ROOT / "configs" / "main.json") == pre["config_sha256"]["configs/main.json"]
     cfg = load_config()
     assert cfg["v05"] == read_json(ROOT / "configs" / "v05.json")["v05"]
-    later = ("v05", "v06", "v07", "v08", "v10", "v11", "v12", "v13", "model_revisions")       # v1.0 adds its section and the pins of its models
+    later = ("v05", "v06", "v07", "v08", "v10", "v11", "v12", "v13", "v14", "model_revisions")       # v1.0 adds its section and the pins of its models
+    assert cfg["tasks"].pop("knights") == cfg["v14"]["task_settings"]                         # v1.4 adds its task
     assert {k: v for k, v in cfg.items() if k not in later} == {k: v for k, v in main.items() if k not in later}   # nothing else of the config changes
     assert cfg["model_revisions"] == {**main["model_revisions"], **read_json(ROOT / "configs" / "v10.json")["model_revisions"]}
     off = load_config(overrides={"v05": {"enabled": False}})
@@ -410,6 +411,8 @@ def test_status_names_the_new_blocks_in_ascii():
     text = (ROOT / "src" / "sdrl" / "v05.py").read_text() + (ROOT / "configs" / "v05.json").read_text()
     assert text.isascii()
     blocks = [b for b, _, _ in status.BLOCKS]
+    assert blocks[-2:] == ["v14-generate", "v14-students"] and all(status.BLOCK_WHAT[b].isascii() for b in blocks[-2:])
+    blocks = blocks[:-2]
     assert blocks[-3:] == ["v13-select", "v13-students", "v13-record"] and all(status.BLOCK_WHAT[b].isascii() for b in blocks[-3:])
     blocks = blocks[:-3]
     assert blocks[-1] == "v12-students" and status.BLOCK_WHAT["v12-students"].isascii()

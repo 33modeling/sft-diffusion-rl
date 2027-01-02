@@ -47,7 +47,7 @@ def test_queue_is_empty_before_the_gate_and_last_after_it(main):   # noqa: F811
     from sdrl.grid import Context, build_queue
     assert not [t for t in build_queue(main) if t["id"].startswith("v11/")]
     plant(main, "v10/pilot/decide", GATE)
-    main.cfg["v12"]["enabled"] = main.cfg["v13"]["enabled"] = False                                                # v1.2 follows: test_v12.py
+    main.cfg["v12"]["enabled"] = main.cfg["v13"]["enabled"] = main.cfg["v14"]["enabled"] = False                                                # v1.2 follows: test_v12.py
     q = build_queue(main)
     mine = [t for t in q if t["id"].startswith("v11/")]
     off = Context({**main.cfg, "v11": {**main.cfg["v11"], "enabled": False}}, root=ROOT)

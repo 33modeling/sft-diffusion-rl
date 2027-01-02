@@ -47,8 +47,12 @@ the Dream pilot once more with answer-conditioned infilling; if that fails too, 
 outcome is recorded as negative. The code decides; you only read the file.
 
 **Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.6,
-v0.4, v0.3, v0.5, v0.7, v0.8, v1.0, v1.1, v1.2, v1.3):
-- v1.3 (`docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md`; ids `v13/...`; last in the queue; screen rows `v1.3 ...`):
+v0.4, v0.3, v0.5, v0.7, v0.8, v1.0, v1.1, v1.2, v1.3, v1.4):
+- v1.4 (`docs/DESIGN-v1.4-logic-puzzles-2027-01-02.md`; ids `v14/...`; last in the queue; screen rows `v1.4 ...`):
+  appears after the v1.0 gate has passed. Logic puzzles instead of MATH. First 12 generation shards and `v14/gate`; only when that
+  gate passes, 132 more shards, `v14/select` and 40 experiments of 600 GRPO updates in study `v14-puzzles` (`AA`, `AD`, `R`; H27, H28).
+  `gate FAILED` in the report is a result, not an error. Report part `== sft-diffusion-v1.4`.
+- v1.3 (`docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md`; ids `v13/...`; before v1.4; screen rows `v1.3 ...`):
   appears after the v1.0 gate has passed. 72 experiments of 600 GRPO updates in study `v10-primary` (`AL`, `DW`, `AW`, `AP` seeds
   9 to 16, `AD2`, `AA2`; H24 to H26), 128 judge tasks on the responses of v1.0 students, two judge tasks on the validity of the
   steps, and H1 with another AR setting. It makes no new training solution. Report part `== sft-diffusion-v1.3`.
@@ -473,6 +477,7 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 | v1.1, equal GPU time and other test sets | `v11.py` | `test_v11.py` |
 | v1.2, TailSFT | `v12.py` | `test_v12.py`, `test_e2e_tiny.py` (`-k v12`) |
 | v1.3, controls of v1.0 | `v13.py` | `test_v13.py` |
+| v1.4, logic puzzles | `v14.py`, `knights.py` | `test_v14.py` |
 | v1.0 records, files and manuscript tables (report only) | `v10_records.py` | `test_v10.py` (`-k "records or reading"`) |
 
 `configs/prereg.json` holds the sha256 of every registered file (`config_sha256`, the `files_sha256` blocks). After an

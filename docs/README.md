@@ -18,6 +18,7 @@
 | v1.1 | [docs/DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md](DESIGN-v1.1-equal-compute-other-tests-2026-12-29.md) |
 | v1.2 | [docs/DESIGN-v1.2-tailsft-2026-12-31.md](DESIGN-v1.2-tailsft-2026-12-31.md) |
 | v1.3 | [docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md](DESIGN-v1.3-reviewer-controls-2027-01-02.md) |
+| v1.4 | [docs/DESIGN-v1.4-logic-puzzles-2027-01-02.md](DESIGN-v1.4-logic-puzzles-2027-01-02.md) |
 | Planned Diffusion 계획 | [docs/PLAN-planned-diffusion.md](PLAN-planned-diffusion.md) |
 | 노드 복구 점검 (2026-12-29) | [docs/RECOVERY-CHECK-2026-12-29.md](RECOVERY-CHECK-2026-12-29.md) |
 | 코드 구조 | [docs/code-atlas.md](code-atlas.md) |

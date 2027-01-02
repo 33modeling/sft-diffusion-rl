@@ -28,7 +28,7 @@ def test_queue_v08_isolated_counts_and_hours(ctx):
     off.runs = on.runs
     v08 = [t for t in q if t["id"].startswith("v08/")]
     assert [t for t in q if not t["id"].startswith("v08/")] == build_queue(off)      # nothing else changes
-    rest = [t for t in q if not t["id"].startswith(("v10/", "v12/", "v13/"))]                         # v1.0 is listed after v0.8 (test_v10.py)
+    rest = [t for t in q if not t["id"].startswith(("v10/", "v12/", "v13/", "v14/"))]                         # v1.0 is listed after v0.8 (test_v10.py)
     assert rest[-len(v08):] == v08                                                   # listed last of v0.x
     ids = {t["id"] for t in q}
     assert len(ids) == len(q) and all(d in ids for t in v08 for d in t["deps"])

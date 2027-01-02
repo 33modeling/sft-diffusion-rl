@@ -41,6 +41,7 @@ def done(tiny, tmp_path_factory):
 def test_queue_waits_for_the_gate_and_is_last(main):   # noqa: F811
     from sdrl import v13
     from sdrl.grid import Context, build_queue
+    main.cfg["v14"]["enabled"] = False                                    # v1.4 follows: test_v14.py
     assert not [t for t in build_queue(main) if t["id"].startswith("v13/")]
     plant(main, "v10/pilot/decide", {**GATE, "gate": {"passed": False}})
     assert not [t for t in build_queue(main) if t["id"].startswith("v13/")]

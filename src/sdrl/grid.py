@@ -110,6 +110,10 @@ def load_config(path=None, overrides=None):
     added = default.with_name("v13.json")     # sft-diffusion-v1.3: its section only
     if added.exists():
         cfg = deep_update(cfg, {"v13": read_json(added)["v13"]})
+    added = default.with_name("v14.json")     # sft-diffusion-v1.4: its section, and its task next to gsm8k and math
+    if added.exists():
+        extra = read_json(added)["v14"]
+        cfg = deep_update(cfg, {"v14": extra, "tasks": {extra["task"]: extra["task_settings"]}})
     for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
         if part and Path(part).resolve() != default.resolve():
             cfg = deep_update(cfg, read_json(part))
@@ -122,7 +126,7 @@ def task(id, block, kind, deps=(), hours=0., gpus=1, **params):
 
 
 # The config sections a result of each kind is made from (the parameters of the task itself always count). A task of a
-# later version (v03 .. v13, planned) reads its own section too.
+# later version (v03 .. v14, planned) reads its own section too.
 SECTIONS = {"gen_sft": ("generator_sft", "generators"), "pilot_gen": ("generators", "pilot"), "judge": ("judge",),
             "generate": ("generators", "generation"), "select": ("generation", "selection"), "sft": ("student_sft",),
             "grpo": ("grpo",), "eval": ("eval",), "track": ("track", "eval"), "judge2": ("judge",)}
@@ -701,6 +705,13 @@ def build_queue(ctx):
         out += v13_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v13/queue-error", "v13-select", "v13_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v1.4 (docs/DESIGN-v1.4-logic-puzzles-2027-01-02.md, src/sdrl/v14.py): last. Same rule.
+    try:
+        from .v14 import v14_tasks
+        out += v14_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v14/queue-error", "v14-generate", "v14_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -1556,6 +1567,11 @@ def v13_executors():
     return EXECUTORS
 
 
+def v14_executors():
+    from .v14 import EXECUTORS
+    return EXECUTORS
+
+
 def v07_executors():
     from .v07 import EXECUTORS
     return EXECUTORS
@@ -1609,7 +1625,7 @@ def _execute(ctx, t):
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
            "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
            **v06_executors(), **v07_executors(), **v08_executors(), **v10_executors(),
-           **v11_executors(), **v12_executors(), **v13_executors()}[t["kind"]]
+           **v11_executors(), **v12_executors(), **v13_executors(), **v14_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:

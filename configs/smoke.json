@@ -3,7 +3,7 @@
  "note": "tiny settings for the CPU tests (tests/ replace the model names with tiny random models built in memory); not results",
  "paths": {"runs": "smoke-runs"},
  "studies": [{"name": "primary", "student": "tiny-student", "task": "gsm8k", "seeds": [1, 2]}],
- "tasks": {"gsm8k": {"pool_size": 6, "generation_length": 40, "student_length": 12}},
+ "tasks": {"gsm8k": {"pool_size": 6, "generation_length": 40, "student_length": 12}, "knights": {"pool_size": 8, "student_length": 12}},
  "generators": {"diffusion": {"batch": 8}, "ar": {"batch": 8, "engine": "hf"}},
  "pilot": {"task": "gsm8k", "problems": 4, "samples": 4, "shard_problems": 2,
            "diffusion": {"alg": ["entropy", "origin"], "alg_temp": [0.0], "temperature": [1.0]},
@@ -53,5 +53,6 @@
          "tests": {"sets": ["amc23"], "samples": 4}},
  "v12": {"alpha": 0.2, "selection_batch": 2},
  "v13": {"alpha": 0.3, "conditions": {"AL": [0, 2], "DW": [0, 2], "AW": [0, 2], "AP": [1, 2], "AD2": [0, 1], "AA2": [0, 1]},
-         "audit": {"problems": 4}, "approaches": {"seeds": 2}}
+         "audit": {"problems": 4}, "approaches": {"seeds": 2}},
+ "v14": {"alpha": 0.3, "gate": {"problems": 4}, "study": {"seeds": [1, 2]}, "conditions": {"AA": 2, "AD": 2, "R": 1}}
 }

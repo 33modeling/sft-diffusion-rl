@@ -1,0 +1,15 @@
+{
+ "v14": {
+  "note": "sft-diffusion-v1.4 (registered 2027-01-02 before any v1.4 run, without reading a v1.0 result; docs/DESIGN-v1.4-logic-puzzles-2027-01-02.md, configs/prereg-v14.json, src/sdrl/v14.py, src/sdrl/knights.py). Read by grid.load_config after configs/v13.json; task_settings becomes tasks.knights. Generator, sampling settings, shard sizes, selection rule and number of updates are read from the v10 section.",
+  "enabled": true,
+  "alpha": 0.05,
+  "task": "knights",
+  "task_settings": {"source": "knights", "levels": null, "pool_size": null, "eval_set": "knights", "generation_length": 512, "student_length": 1024},
+  "data_sha256": "ab0e356c2c5b6caf7cdcf13177087552fd55b38be4fed2b02d7fd7c1fdfd6082",
+  "gate": {"problems": 128, "min_share": 0.25},
+  "study": {"name": "v14-puzzles", "student": "Qwen/Qwen2.5-1.5B",
+            "seeds": [11, 22, 33, 44, 55, 66, 77, 88, 99, 110, 121, 132, 143, 154, 165, 176]},
+  "conditions": {"AA": 16, "AD": 16, "R": 8},
+  "estimates_hours": {"note": "planning estimates: the MATH values of configs/main.json", "grpo_per_update": 0.01, "eval_per_1000_responses": 0.02, "target_tokens_per_example": 300}
+ }
+}
