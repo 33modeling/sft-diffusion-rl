@@ -51,5 +51,7 @@
                          "conditions": ["AA", "AD", "R"], "seeds": [1], "optional": true}},
  "v11": {"enabled": true, "alpha": 0.3, "budget": {"max_samples": 12, "round_samples": 4}, "shard_problems": 2, "candidates": 4, "seeds": 2,
          "tests": {"sets": ["amc23"], "samples": 4}},
- "v12": {"alpha": 0.2, "selection_batch": 2}
+ "v12": {"alpha": 0.2, "selection_batch": 2},
+ "v13": {"alpha": 0.3, "conditions": {"AL": [0, 2], "DW": [0, 2], "AW": [0, 2], "AP": [1, 2], "AD2": [0, 1], "AA2": [0, 1]},
+         "audit": {"problems": 4}, "approaches": {"seeds": 2}}
 }

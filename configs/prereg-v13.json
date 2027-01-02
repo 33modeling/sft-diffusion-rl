@@ -1,0 +1,44 @@
+{
+ "registered": "2027-01-02, sft-diffusion-v1.3; before any v1.3 task ran. No result of v1.0 was read for this design",
+ "design": "docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md",
+ "code": "src/sdrl/v13.py, settings in configs/v13.json",
+ "scope": "H24, H25 and H26 belong to v1.3. Every earlier hypothesis, condition, test and task is unchanged; v1.3 reads the stored samples, the selection and the student evaluations of v1.0, never writes them",
+ "alpha": 0.05,
+ "seeds": "the seeds of v10-primary; AL, DW, AW all 16, AP the last 8, AD2 and AA2 the first 8",
+ "conditions": {
+  "AL": "A1 pair + the two A2 solutions whose total length is closest to that of the diffusion pair of AD",
+  "DW": "AD + diffusion solutions of the problems no A1 sample solves",
+  "AW": "AA + A2 solutions of the problems no A1 sample solves",
+  "AP": "as in v1.0, seeds 9 to 16",
+  "AD2": "AD chosen from the last samples",
+  "AA2": "AA chosen from the last samples"
+ },
+ "hypotheses": {
+  "H24": {
+   "comparison": "AD > AL, pass@1 on MATH-500 after GRPO",
+   "test": "one-sided paired t over 16 seeds"
+  },
+  "H25": {
+   "comparison": "DW > AW, pass@1 on MATH-500 after GRPO",
+   "test": "one-sided paired t over 16 seeds"
+  },
+  "H26": {
+   "comparison": "AD > AP, pass@1 on MATH-500 after GRPO",
+   "test": "one-sided paired t over 16 seeds; the first 8 pairs are those v1.0 records without a decision"
+  }
+ },
+ "family": "Holm over {H24, H25, H26}, decided when all three are complete",
+ "recorded_without_decision": [
+  "AD2 - AA2, AL - AA, DW - AD, AW - AA",
+  "every comparison before RL",
+  "approach counts of the v1.0 students AA, AD, HI, LO before and after RL",
+  "validity of the steps of A1, A2 and diffusion solutions, two judges, with reference and altered reference as controls",
+  "H1 with the second AR temperature chosen by newly solved problems"
+ ],
+ "planned_gpu_hours": "about 610 (estimate of the queue)",
+ "files_sha256": {
+  "configs/v13.json": "5123f28ced8b47d3128583984b2e1a8abea116e8ec3517d595f762abf3508de4",
+  "src/sdrl/v13.py": "d8936271e7cf98c0d8c451e79609568aa5ff2812d765268f353aa94da0d0ef77",
+  "docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md": "01148d64886cd8f9d698328ea198b2bcb24081ff92876343768e7d8a15aa8f4a"
+ }
+}

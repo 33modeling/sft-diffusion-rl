@@ -179,7 +179,7 @@ def plant(c, tid, value):
 def test_queue_v10_last_and_nothing_else_changes(main):
     from sdrl import v10
     from sdrl.grid import Context, build_queue
-    main.cfg["v12"]["enabled"] = False                                                      # v1.2 follows: test_v12.py
+    main.cfg["v12"]["enabled"] = main.cfg["v13"]["enabled"] = False                                                      # v1.2 follows: test_v12.py
     q = build_queue(main)
     off = Context({**main.cfg, "v10": {**main.cfg["v10"], "enabled": False}}, root=ROOT)
     off.runs = main.runs
@@ -217,7 +217,7 @@ def test_queue_after_the_gate_and_when_blocked(main):
     base = len(build_queue(main))
     gate = lambda passed, measure="judge": {"gate": {"passed": passed}, "measure": measure}   # noqa: E731
     plant(main, "v10/pilot/decide", gate(True))
-    q = [t for t in build_queue(main) if not t["id"].startswith(("v11/", "v12/"))]          # test_v11.py, test_v12.py
+    q = [t for t in build_queue(main) if not t["id"].startswith(("v11/", "v12/", "v13/"))]          # test_v11.py, test_v12.py
     mine = [t for t in q if t["id"].startswith("v10/")]
     assert q[-len(mine):] == mine and {d for t in mine for d in t["deps"]} <= {t["id"] for t in q}
     gens = [t for t in mine if t["kind"] == "v10_generate"]
@@ -404,7 +404,10 @@ def test_students_records_report_and_status(adds):
     assert {sft[c]["updates"] for c in sft} == {sft["AA"]["updates"]}                 # matched update counts
     assert sft["R"]["examples_per_epoch"] == sft["AD"]["examples_per_epoch"]
     # the two series, kept apart, for every v1.0 run
-    records = [r for r in A.intermediate(ctx) if r["study"].startswith("v10-") and r["condition"] != "HA"]   # HA: test_v11.py
+    from sdrl.v13 import rl_runs as later
+    later = {(c, s) for _, c, s, _ in later(ctx.cfg, ctx)}                            # test_v13.py
+    records = [r for r in A.intermediate(ctx) if r["study"].startswith("v10-") and r["condition"] != "HA"     # HA: test_v11.py
+               and (r["study"] != "v10-primary" or (r["condition"], r["seed"]) not in later)]
     assert len(records) == len(runs) and A.check_intermediate(records, ctx.cfg) == []
     r = next(x for x in records if x["condition"] == "AD" and x["seed"] == 1 and x["study"] == "v10-primary")
     assert [p["update"] for p in r[A.TRAIN_SERIES]["points"]] == [1, 2, 3, 4] and r[A.TRAIN_SERIES]["missing"] == []

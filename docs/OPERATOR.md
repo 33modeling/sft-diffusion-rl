@@ -47,8 +47,12 @@ the Dream pilot once more with answer-conditioned infilling; if that fails too, 
 outcome is recorded as negative. The code decides; you only read the file.
 
 **Follow-ups the queue adds by itself** (same commands; queue order: main study, Planned Diffusion, v0.6,
-v0.4, v0.3, v0.5, v0.7, v0.8, v1.0, v1.1, v1.2):
-- v1.2 (`docs/DESIGN-v1.2-tailsft-2026-12-31.md`; ids `v12/...`; always listed, last in the queue; screen rows `v1.2 ...`):
+v0.4, v0.3, v0.5, v0.7, v0.8, v1.0, v1.1, v1.2, v1.3):
+- v1.3 (`docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md`; ids `v13/...`; last in the queue; screen rows `v1.3 ...`):
+  appears after the v1.0 gate has passed. 72 experiments of 600 GRPO updates in study `v10-primary` (`AL`, `DW`, `AW`, `AP` seeds
+  9 to 16, `AD2`, `AA2`; H24 to H26), 128 judge tasks on the responses of v1.0 students, two judge tasks on the validity of the
+  steps, and H1 with another AR setting. It makes no new training solution. Report part `== sft-diffusion-v1.3`.
+- v1.2 (`docs/DESIGN-v1.2-tailsft-2026-12-31.md`; ids `v12/...`; always listed, after v1.1; screen rows `v1.2 ...`):
   TailSFT (arXiv 2608.25756) on the data of C' (`T_A`) and B (`T_D`), and the same number of examples left out at random
   (`R_A`): 24 experiments, compared with the primary C' and B runs (H22, H23). It waits only for `select/math/g1` and makes no
   new data. Report part `== sft-diffusion-v1.2`. The separate repository `tailsft-rebuttal` repeats the original 7B study;
@@ -468,6 +472,7 @@ enough: v1 (25.5%) and v2 (28.3%) both passed every CPU test and failed only aft
 | v1.0 and its generator | `v10.py`, `nemotron.py` | `test_v10.py` |
 | v1.1, equal GPU time and other test sets | `v11.py` | `test_v11.py` |
 | v1.2, TailSFT | `v12.py` | `test_v12.py`, `test_e2e_tiny.py` (`-k v12`) |
+| v1.3, controls of v1.0 | `v13.py` | `test_v13.py` |
 | v1.0 records, files and manuscript tables (report only) | `v10_records.py` | `test_v10.py` (`-k "records or reading"`) |
 
 `configs/prereg.json` holds the sha256 of every registered file (`config_sha256`, the `files_sha256` blocks). After an

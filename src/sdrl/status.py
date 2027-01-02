@@ -72,7 +72,9 @@ BLOCKS = (("data", "data check", "tasks"), ("gen-sft", "generator SFT", "fine-tu
           ("v11-pilot", "v1.1 equal time", "tasks"), ("v11-generate", "v1.1 generation", "tasks"),
           ("v11-students", "v1.1 students", "tasks"), ("v11-tests", "v1.1 other test sets", "tasks"),
           # sft-diffusion-v1.2 (docs/DESIGN-v1.2-tailsft-2026-12-31.md), last
-          ("v12-students", "v1.2 TailSFT", "tasks"))
+          ("v12-students", "v1.2 TailSFT", "tasks"),
+          # sft-diffusion-v1.3 (docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md), last
+          ("v13-select", "v1.3 data", "tasks"), ("v13-students", "v1.3 students", "tasks"), ("v13-record", "v1.3 judging", "tasks"))
 BLOCK_LABEL = {b: label for b, label, _ in BLOCKS}
 BLOCK_UNIT = {b: unit for b, _, unit in BLOCKS}
 ALIVE_SECONDS = 90     # workers rewrite their heartbeat every 15 s
@@ -1373,7 +1375,10 @@ BLOCK_WHAT = {"data": "data checks", "gen-sft": "fine-tune the generators", "pil
               "v11-generate": "v1.1 the same over the training problems, group and select condition HA",
               "v11-students": "v1.1 students of condition HA: SFT, GRPO to 600 updates",
               "v11-tests": "v1.1 final students on AMC 2023, AIME 2024, AIME 2025",
-              "v12-students": "v1.2 TailSFT on the data of C' and B, random left-out control: SFT, GRPO"}
+              "v12-students": "v1.2 TailSFT on the data of C' and B, random left-out control: SFT, GRPO",
+              "v13-select": "v1.3 controls of v1.0: choose the solutions from the stored pool",
+              "v13-students": "v1.3 students: equal length, added problems, more seeds, second draw: SFT, GRPO",
+              "v13-record": "v1.3 judges: are the steps valid, how many approaches do the students use"}
 
 
 def _study(block):
@@ -1381,7 +1386,7 @@ def _study(block):
         "v0.5" if block.startswith("v05") else "v0.6" if block.startswith("v06") else \
         "v0.7" if block.startswith("v07") else "v0.8" if block.startswith("v08") else \
         "v1.0" if block.startswith("v10") else "v1.1" if block.startswith("v11") else \
-        "v1.2" if block.startswith("v12") else \
+        "v1.2" if block.startswith("v12") else "v1.3" if block.startswith("v13") else \
         "planned diffusion" if block.startswith("pd-") else "main study"
 
 
@@ -1423,7 +1428,7 @@ def speed_lines(model, running, width):
 
 
 
-EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|v10|v11|v12|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
+EXP_RE = re.compile(r"^(?:(v03|v04|v05|v06|v08|v10|v11|v12|v13|planned)/)?(?:sft|grpo)/([^/]+)/([^/]+)/([^/]+)/(s\d+)")
 STEP_ORDER = ("SFT", "SFT eval", "RL", "RL eval", "curve")
 
 

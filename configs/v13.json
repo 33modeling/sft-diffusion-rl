@@ -1,0 +1,23 @@
+{
+ "v13": {
+  "note": "sft-diffusion-v1.3 (registered 2027-01-02 before any v1.3 run, without reading a v1.0 result; docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md, configs/prereg-v13.json, src/sdrl/v13.py). Read by grid.load_config after configs/v12.json. conditions: [first, last) position in the seeds of v10-primary. Uses the outputs of v1.0; changes none of its tasks and generates no sample.",
+  "enabled": true,
+  "alpha": 0.05,
+  "conditions": {
+   "AL": [0, 16],
+   "DW": [0, 16],
+   "AW": [0, 16],
+   "AP": [8, 16],
+   "AD2": [0, 8],
+   "AA2": [0, 8]
+  },
+  "audit": {
+   "problems": 1000,
+   "seed": 20270102
+  },
+  "approaches": {
+   "conditions": ["AA", "AD", "HI", "LO"],
+   "seeds": 16
+  }
+ }
+}

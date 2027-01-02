@@ -209,6 +209,15 @@ seed-level tests, the pass@k list per seed (`per_seed[...]["pass@k"]`) and the a
 tracked update (`exploratory.tracking[...]["approaches_per_seed"]`, `n_approaches`; key `approaches` in the
 held-out rows of intermediate.jsonl). Nothing of the main study, the follow-up, v0.3 or v0.4 changes.
 
+## sft-diffusion-v1.3: controls for other explanations of the v1.0 result (registered 2027-01-02)
+
+docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md (Korean), configs/v13.json, configs/prereg-v13.json, src/sdrl/v13.py. Same
+commands; ids `v13/...`, listed last, only after the v1.0 gate has passed. 72 students: AL (AR solutions as long as the diffusion
+ones), DW / AW (solutions of problems AR stream A1 never solves), AP with 8 more seeds, AD2 / AA2 (a second draw from the pool).
+H24: AD > AL; H25: DW > AW; H26: AD > AP (pass@1 after GRPO, 16 seeds). Also: H1 with the second AR stream chosen as the
+diffusion setting was, two judges on the validity of the steps, and approach counts of the v1.0 students. No sample is
+generated for the training data. Planned cost about 610 GPU-hours (estimate). Not yet run on the H100.
+
 ## sft-diffusion-v1.2: TailSFT on the same data and seeds (registered 2026-12-31)
 
 docs/DESIGN-v1.2-tailsft-2026-12-31.md (Korean), configs/v12.json, configs/prereg-v12.json, src/sdrl/v12.py. Same commands; ids
@@ -289,7 +298,8 @@ About 136 GPU-h (estimate). The manuscript calls the conditions B+, B-, M_D, M_A
                 v04.py (v0.4 frontier pilot and RL stage), v05.py (v0.5 controls and baselines),
                 v06.py (v0.6 diversity contrasts), v07.py (v0.7 noise placement), v08.py (v0.8 solution paths),
                 v10.py (v1.0 same weights, two decoding modes), nemotron.py (wrapper around the v1.0 generator),
-                v11.py (v1.1 equal GPU time, other test sets), v12.py (v1.2 TailSFT)
+                v11.py (v1.1 equal GPU time, other test sets), v12.py (v1.2 TailSFT),
+                v13.py (v1.3 controls of v1.0)
     configs/    main.json, v05.json, v06.json, v07.json, v08.json and v10.json (v0.5 to v1.0 settings, read after main.json), h100.json (pins), smoke.json (tiny
                 settings for the tests), prereg.json
     scripts/run.sh   the three commands

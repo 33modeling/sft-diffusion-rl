@@ -64,7 +64,9 @@ CONDITION_SOURCE = {"B": "diffusion", "C": "ar", "Cp": "ar-div", "B_PD": "planne
                     "AA": "v10-aa", "AD": "v10-ad", "HI": "v10-hi", "LO": "v10-lo", "AX": "v10-ax", "AP": "v10-ap",
                     "DD": "v10-dd", "HA": "v11-ha",      # HA: sft-diffusion-v1.1 (v11.py)
                     # sft-diffusion-v1.2 (v12.py): TailSFT / random left-out on the data of C' and B
-                    "T_A": "ar-div", "R_A": "ar-div", "T_D": "diffusion"}
+                    "T_A": "ar-div", "R_A": "ar-div", "T_D": "diffusion",
+                    # sft-diffusion-v1.3 (v13.py): length, coverage and second-draw controls of v1.0
+                    "AL": "v13-al", "DW": "v13-dw", "AW": "v13-aw", "AD2": "v13-ad2", "AA2": "v13-aa2"}
 CONDITION_LABEL = {"Cp": "C′"}
 RETRY = "bash scripts/run.sh"
 
@@ -105,6 +107,9 @@ def load_config(path=None, overrides=None):
     added = default.with_name("v12.json")     # sft-diffusion-v1.2: its section only
     if added.exists():
         cfg = deep_update(cfg, {"v12": read_json(added)["v12"]})
+    added = default.with_name("v13.json")     # sft-diffusion-v1.3: its section only
+    if added.exists():
+        cfg = deep_update(cfg, {"v13": read_json(added)["v13"]})
     for part in (str(path).split(",") if path else []):  # "a.json,b.json": merged left to right
         if part and Path(part).resolve() != default.resolve():
             cfg = deep_update(cfg, read_json(part))
@@ -117,7 +122,7 @@ def task(id, block, kind, deps=(), hours=0., gpus=1, **params):
 
 
 # The config sections a result of each kind is made from (the parameters of the task itself always count). A task of a
-# later version (v03 .. v12, planned) reads its own section too.
+# later version (v03 .. v13, planned) reads its own section too.
 SECTIONS = {"gen_sft": ("generator_sft", "generators"), "pilot_gen": ("generators", "pilot"), "judge": ("judge",),
             "generate": ("generators", "generation"), "select": ("generation", "selection"), "sft": ("student_sft",),
             "grpo": ("grpo",), "eval": ("eval",), "track": ("track", "eval"), "judge2": ("judge",)}
@@ -689,6 +694,13 @@ def build_queue(ctx):
         out += v12_tasks(ctx)
     except Exception as error:  # noqa: BLE001
         out.append(task("v12/queue-error", "v12-students", "v12_error", hours=0., models=[],
+                        error=f"{type(error).__name__}: {error}"))
+    # ---- sft-diffusion-v1.3 (docs/DESIGN-v1.3-reviewer-controls-2027-01-02.md, src/sdrl/v13.py): last. Same rule.
+    try:
+        from .v13 import v13_tasks
+        out += v13_tasks(ctx)
+    except Exception as error:  # noqa: BLE001
+        out.append(task("v13/queue-error", "v13-select", "v13_error", hours=0., models=[],
                         error=f"{type(error).__name__}: {error}"))
     return out
 
@@ -1539,6 +1551,11 @@ def v12_executors():
     return EXECUTORS
 
 
+def v13_executors():
+    from .v13 import EXECUTORS
+    return EXECUTORS
+
+
 def v07_executors():
     from .v07 import EXECUTORS
     return EXECUTORS
@@ -1592,7 +1609,7 @@ def _execute(ctx, t):
            "pd_gen": run_pd_gen, "pd_decide": run_pd_decide, "pd_select": run_pd_select,
            "pd_error": run_pd_error, **v03_executors(), **v04_executors(), **v05_executors(),
            **v06_executors(), **v07_executors(), **v08_executors(), **v10_executors(),
-           **v11_executors(), **v12_executors()}[t["kind"]]
+           **v11_executors(), **v12_executors(), **v13_executors()}[t["kind"]]
     try:
         result = run(ctx, t, out)
     except (ModelMissing, ModelWait) as error:
@@ -2065,7 +2082,7 @@ def condition_examples(cond, pool_problems, selected, k):
         return base + [(pid, "reference-repeat", refs[pid]) for pid in inter for _ in range(k)]
     src = CONDITION_SOURCE[cond]
     extra = []
-    for pid in inter:
+    for pid in inter + (selected.get("more") or {}).get(src, []):   # more: added problems, sft-diffusion-v1.3 only
         texts = sel[pid][src]
         if len(texts) != k:
             raise ValueError(f"{pid}: {len(texts)} selected {src} solutions, expected {k}")
